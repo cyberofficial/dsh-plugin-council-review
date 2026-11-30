@@ -1,0 +1,14 @@
+# Profile patch layer shipped by dsh-plugin-council-review itself.
+#
+# Installing this package as a profile dependency (it declares `dsh.bundle`)
+# appends this layer automatically, so the single row below mounts both halves:
+# the host half registering the `council_review` tool, the run engine, the
+# persisted run/settings stores and the plugin's same-origin API routes; and the
+# browser half registering the Council Room surfaces plus the Council Review
+# settings section.
+#
+# The owner plugin name is the package name so the client module host pairs the
+# row with this package's `dsh.client` browser bundle.
+- insert:
+    - id: plugin-council-review
+      name: dsh-plugin-council-review

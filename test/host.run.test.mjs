@@ -1,0 +1,408 @@
+/**
+ * Council Review orchestrator tests (mock activations only, temp DSH home).
+ * Covers: two-round flow, compiler evidence/attribution preservation, revision
+ * change + fresh votes, cancellation mid-round, round exhaustion, no-progress,
+ * failed reviewer weight, duplicate/stale vote admission, model capture freeze,
+ * persistence/reload, and the read-only patch default.
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { acceptVote, runCouncil, SEAT_SESSION_MODE } from '../lib/host/run.js'
+import { defaultSettings } from '../lib/host/settings-store.js'
+
+/** Parse the deterministic activation label. */
+function parseLabel(label) {
+  const match = /^council-review (\S+) r(\d+) (lead|reviewer|security|compiler|worker)(?: (\S+))?$/.exec(String(label))
+  if (match === null) return undefined
+  return { runId: match[1], round: Number(match[2]), role: match[3], seatId: match[4] }
+}
+
+/** Build a stub Context with scripted activations. */
+function makeCtx({ outputs, sessionRoutes = null, startError = null, onStart = null } = {}) {
+  const calls = []
+  const created = []
+  const disposals = []
+  let counter = 0
+  const ctx = {
+    sessionRoutes,
+    llm: {
+      listProviders: () => [{ id: 'prov', name: 'Provider' }],
+      listModels: async () => [
+        { id: 'm1', name: 'Model One', reasoning: { efforts: [{ id: 'off', name: 'Off' }] } },
+        { id: 'm2', name: 'Model Two', reasoning: { efforts: [] } },
+      ],
+    },
+    subagents: {
+      async startActivation(request) {
+        if (startError !== null && startError(request) === true) {
+          throw new Error(`activation refused for ${request.label}`)
+        }
+        counter += 1
+        const childId = `child-${counter}`
+        created.push(childId)
+        const call = { ...request, childId, index: counter }
+        calls.push(call)
+        if (onStart !== null) onStart(call)
+        const script = outputs(call)
+        const result = script?.pending === true
+          ? new Promise(() => {})
+          : Promise.resolve({
+            output: [{ type: 'text', text: script?.text ?? '' }],
+            structured: script?.structured,
+            stopReason: script?.stopReason ?? 'completed',
+          })
+        return {
+          childId,
+          name: request.label,
+          result,
+          async dispose() {
+            disposals.push(childId)
+          },
+        }
+      },
+    },
+    get(serviceName) {
+      if (serviceName === 'sessionProjections' && sessionRoutes !== null) {
+        return { stateOf: () => sessionRoutes }
+      }
+      return ctx[serviceName]
+    },
+  }
+  return { ctx, calls, created, disposals }
+}
+
+/** Fake calling agent with an active route. */
+function fakeAgent() {
+  return {
+    session: { id: 'sess-1' },
+    options: { provider: 'prov', model: 'm1', reasoningEffort: 'off' },
+  }
+}
+
+/** Fresh isolated DSH home per test. */
+async function makeHome() {
+  const home = await mkdtemp(join(tmpdir(), 'council-run-'))
+  return { home, cleanup: () => rm(home, { recursive: true, force: true }) }
+}
+
+/** Seat verdict for a deterministic two-round script. */
+function voteFor({ round, seatId }) {
+  if (round >= 2) return { verdict: 'approve', findings: [] }
+  if (seatId === 'seat-2') return { verdict: 'approve', findings: [] }
+  return {
+    verdict: 'reject',
+    findings: [{
+      id: 'F1',
+      severity: 'high',
+      location: 'lib/limiter.js:10',
+      condition: 'no key',
+      impact: 'unbounded retries',
+      evidence: 'EVIDENCE-42',
+      suggestedChange: 'add limiter',
+    }],
+  }
+}
+
+/** Two-round script: round 1 revise, compiler brief, worker revision, round 2 approve. */
+function twoRoundOutputs(call) {
+  const parsed = parseLabel(call.label)
+  if (parsed === undefined) return { text: '' }
+  if (parsed.role === 'lead') return { structured: { council_size: 3, focus: 'rate limiting' } }
+  if (parsed.role === 'reviewer' || parsed.role === 'security') {
+    const vote = voteFor(parsed)
+    return { structured: { ...vote, summary: `seat ${parsed.seatId} round ${parsed.round}` } }
+  }
+  if (parsed.role === 'compiler') return { structured: { brief: `BRIEF r${parsed.round} keeps [seat-1] EVIDENCE-42`, disagreements: ['seat-1 vs seat-2'], unresolvedSecurity: ['rate-limit bypass'] } }
+  if (parsed.role === 'worker') return { structured: { changeSummary: `round ${parsed.round} changes`, patch: `--- a/limiter.js\n+++ b/limiter.js\n+limit()` } }
+  return { text: '' }
+}
+
+test('two-round run: revise → compiler brief → worker revision → approve', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls, created, disposals } = makeCtx({ outputs: twoRoundOutputs })
+    const settings = { ...defaultSettings(), maxRounds: 3, concurrency: 2 }
+    const agent = fakeAgent()
+    const result = await runCouncil({
+      ctx,
+      agent,
+      args: { proposal: 'add request rate limiting', outcome: 'no brute force', mode: 'auto' },
+      config: { home, settings },
+    })
+
+    // Terminal status + round bookkeeping.
+    assert.equal(result.status, 'approved')
+    assert.equal(result.rounds, 2)
+    assert.match(result.summary, /Council approved/)
+    assert.equal(result.run.voteRounds.length, 2)
+
+    // Round 1 asked for a revision; round 2 voted on the NEW revision id.
+    assert.equal(result.run.voteRounds[0].revisionId, 'rev-1')
+    assert.equal(result.run.voteRounds[0].decision, 'revise')
+    assert.equal(result.run.voteRounds[1].revisionId, 'rev-2')
+    assert.equal(result.run.voteRounds[1].decision, 'approved')
+    assert.notEqual(result.run.voteRounds[0].revisionId, result.run.voteRounds[1].revisionId)
+
+    // Compiler preserved evidence + reviewer attribution; worker saw the brief.
+    const compilerCall = calls.find(call => parseLabel(call.label)?.role === 'compiler')
+    assert.ok(compilerCall !== undefined, 'compiler was activated')
+    const compilerPrompt = compilerCall.prompt[0].text
+    assert.match(compilerPrompt, /EVIDENCE-42/)
+    assert.match(compilerPrompt, /seat-1/)
+    const workerCall = calls.find(call => parseLabel(call.label)?.role === 'worker')
+    assert.match(workerCall.prompt[0].text, /BRIEF r1 keeps/)
+    assert.equal(result.run.compiler.status, 'done')
+    assert.ok(result.run.compiler.unresolvedSecurity.includes('rate-limit bypass'))
+
+    // Round 2 reviewers received the revised revision id.
+    const round2Reviewers = calls.filter((call) => {
+      const parsed = parseLabel(call.label)
+      return parsed?.round === 2 && (parsed.role === 'reviewer' || parsed.role === 'security')
+    })
+    assert.equal(round2Reviewers.length, 3)
+    for (const call of round2Reviewers) assert.match(call.prompt[0].text, /rev-2/)
+
+    // Seat identity is stable; each seat gained one session per round.
+    assert.equal(result.run.council.size, 3)
+    assert.deepEqual(result.run.seats.map(seat => seat.seatId), ['seat-1', 'seat-2', 'seat-3'])
+    for (const seat of result.run.seats) {
+      assert.equal(seat.sessions.length, 2)
+      assert.equal(seat.sessions[0].mode, SEAT_SESSION_MODE)
+      assert.equal(SEAT_SESSION_MODE, 'continuable')
+      assert.equal(seat.sessions[0].parentSessionId, 'sess-1')
+      assert.equal(seat.sessions[1].revisionId, 'rev-2')
+    }
+    assert.equal(result.run.worker.status, 'done')
+    assert.match(result.run.worker.patch, /\+limit\(\)/)
+
+    // Run state invariants.
+    assert.equal(result.run.models.inherited, true)
+    assert.equal(result.run.models.reviewer.provider, 'prov')
+    const seqs = result.run.timeline.map(event => event.seq)
+    assert.deepEqual(seqs, [...seqs].sort((left, right) => left - right))
+    assert.equal(new Set(seqs).size, seqs.length)
+    assert.match(result.report, /## 5\. Round-by-round votes/)
+    assert.match(result.report, /## 7\. Unresolved findings/)
+
+    // No activation leaks.
+    assert.deepEqual([...disposals].sort(), [...created].sort())
+
+    // Persisted run reloads from disk.
+    const persisted = JSON.parse(await readFile(join(home, 'council-review', 'runs', `${result.runId}.json`), 'utf8'))
+    assert.equal(persisted.status, 'approved')
+    assert.equal(persisted.runId, result.runId)
+    assert.equal(persisted.voteRounds.length, 2)
+    assert.equal(persisted.seats[0].sessions.length, 2)
+    assert.equal(persisted.report, result.report)
+    assert.equal(persisted.timeline.length, result.run.timeline.length)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('cancellation mid-round disposes every activation and still returns a cancelled report', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const controller = new AbortController()
+    const { ctx, created, disposals } = makeCtx({
+      onStart(call) {
+        // Abort the run while the second seat is being started (mid-round).
+        if (call.index === 2) controller.abort('user cancelled the run')
+      },
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'reviewer' || parsed?.role === 'security') return { structured: { verdict: 'approve' } }
+        return twoRoundOutputs(call)
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: { ...defaultSettings(), concurrency: 2 } },
+      signal: controller.signal,
+    })
+    assert.equal(result.status, 'cancelled')
+    assert.match(result.run.cancelledReason, /cancelled/i)
+    assert.equal(result.run.finishedAt !== null, true)
+    assert.match(result.report, /cancelled/i)
+    assert.equal(created.length > 0, true)
+    assert.deepEqual([...disposals].sort(), [...created].sort())
+    const persisted = JSON.parse(await readFile(join(home, 'council-review', 'runs', `${result.runId}.json`), 'utf8'))
+    assert.equal(persisted.status, 'cancelled')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('round exhaustion ends with round-limit', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          return { structured: { verdict: 'reject', findings: [{ id: 'F', severity: 'low', impact: 'x', evidence: 'e' }] } }
+        }
+        if (parsed.role === 'compiler') return { structured: { brief: `brief r${parsed.round}` } }
+        return { structured: { changeSummary: `round ${parsed.round} change` } }
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 2 } },
+    })
+    assert.equal(result.status, 'round-limit')
+    assert.equal(result.rounds, 2)
+    assert.equal(result.run.voteRounds.length, 2)
+    for (const round of result.run.voteRounds) assert.equal(round.decision, 'revise')
+    assert.match(result.report, /round-limit|round limit/i)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('identical revision summaries stop the run with no-progress', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          return { structured: { verdict: 'reject', findings: [] } }
+        }
+        if (parsed.role === 'compiler') return { structured: { brief: 'same brief' } }
+        return { structured: { changeSummary: 'no real change' } }
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 3, noProgressRounds: 1 } },
+    })
+    assert.equal(result.status, 'no-progress')
+    assert.equal(result.rounds, 2)
+    assert.match(result.run.timeline.map(event => event.phase).join(','), /no-progress/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a failed reviewer keeps its seat weight in the denominator', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({
+      startError(request) {
+        return parseLabel(request.label)?.seatId === 'seat-2'
+      },
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          return { structured: { verdict: 'approve', findings: [] } }
+        }
+        if (parsed.role === 'compiler') return { structured: { brief: 'brief' } }
+        return { structured: { changeSummary: 'changes' } }
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 1 } },
+    })
+    const tally = result.run.voteRounds[0].tally
+    assert.equal(result.status, 'round-limit')
+    assert.equal(tally.totalWeight, 4)
+    assert.equal(tally.missingWeight, 1)
+    assert.equal(tally.approvedWeight, 3)
+    assert.equal(tally.approved, false, '3/4 = exactly 75% must NOT approve')
+    const failedSeat = result.run.seats.find(seat => seat.seatId === 'seat-2')
+    assert.equal(failedSeat.status, 'failed')
+    assert.ok(typeof failedSeat.failedReason === 'string' && failedSeat.failedReason.length > 0)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('duplicate and stale votes are ignored; unknown seats are rejected', () => {
+  const votes = []
+  const seatIds = ['seat-1', 'seat-2', 'seat-3']
+  const first = { seatId: 'seat-1', revisionId: 'rev-1', verdict: 'approve' }
+  assert.deepEqual(acceptVote({ votes, vote: first, revisionId: 'rev-1', seatIds }), { accepted: true })
+  assert.deepEqual(
+    acceptVote({ votes, vote: { ...first }, revisionId: 'rev-1', seatIds }),
+    { accepted: false, reason: 'duplicate' },
+  )
+  assert.deepEqual(
+    acceptVote({ votes, vote: { seatId: 'seat-2', revisionId: 'rev-0', verdict: 'approve' }, revisionId: 'rev-1', seatIds }),
+    { accepted: false, reason: 'stale' },
+  )
+  assert.deepEqual(
+    acceptVote({ votes, vote: { seatId: 'seat-9', revisionId: 'rev-1', verdict: 'approve' }, revisionId: 'rev-1', seatIds }),
+    { accepted: false, reason: 'unknown-seat' },
+  )
+  assert.equal(votes.length, 1)
+})
+
+test('models are captured once: a parent route change mid-run does not change run models', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const agent = fakeAgent()
+    let mutated = false
+    const { ctx, calls } = makeCtx({
+      onStart() {
+        if (!mutated) {
+          mutated = true
+          agent.options.model = 'm2'
+          agent.options.provider = 'prov'
+        }
+      },
+      outputs: twoRoundOutputs,
+    })
+    const result = await runCouncil({
+      ctx,
+      agent,
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 1 } },
+    })
+    assert.equal(result.run.models.reviewer.model, 'm1')
+    for (const call of calls) assert.equal(call.agentOptions.model, 'm1')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('read-only default: code review requests a patch and never applies edits', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({ outputs: twoRoundOutputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', mode: 'code', diff: '--- a\n+++ b' },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 2 } },
+    })
+    assert.equal(result.run.mode, 'code')
+    assert.equal(result.run.codeMode, 'patch')
+    assert.equal(result.run.authorizedPaths.length, 0)
+    assert.equal(result.run.revision.id, 'rev-2')
+    assert.equal(result.run.revision.target, 'patch')
+    assert.match(result.run.worker.patch, /\+limit\(\)/)
+  } finally {
+    await cleanup()
+  }
+})

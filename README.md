@@ -1,0 +1,368 @@
+# Council Review
+
+Council Review is a DeepSeek Harness plugin that adds **its own small agent
+system** to a session: the `council-review` skill drives a weighted
+council of independent reviewer subagents around a proposal or diff. The seats
+vote on the revision, a compiler consolidates their findings, a worker revises,
+and the next round votes on the new revision — until the weighted lock passes or
+a stopping condition ends the run. The run is visible in a courtroom-inspired
+**Council Room** and configurable in **Settings → Council Review**.
+
+Council Review is self-contained: it is **not** a wrapper around the harness's
+built-in Team feature, and it does not depend on any external team or task
+plugin. The plugin orchestrates its own lead, reviewer, compiler and worker
+roles on top of DSH's public subagent activation API, owns its own weighting and
+vote state, and persists its own run records.
+
+## Workflow
+
+```text
+                     ┌────────────────────── round N ──────────────────────┐
+session ── tool ───▶ │  lead     plan goal, scope, revision, council size  │
+calls                 │           and one brief per seat                    │
+council_review        │     │                                              │
+                      │     ▼                                              │
+                      │  council  seats review the SAME revision,           │
+                      │           independently (one security seat, weight 2)│
+                      │     │   each seat: verdict approve|reject + findings │
+                      │     ▼                                              │
+                      │  tally    approvedWeight*4 > totalWeight*3 ?        │
+                      │     │ yes ──▶ approved: write report, stop          │
+                      │     │ no                                           │
+                      │     ▼                                              │
+                      │  compiler dedupe findings, keep evidence + seat     │
+                      │           attribution, flag disagreement/security  │
+                      │     ▼                                              │
+                      │  worker   revise the draft (patch by default)       │
+                      │     ▼                                              │
+                      │  new revision ──▶ next round (bounded by maxRounds) │
+                      └────────────────────────────────────────────────────┘
+```
+
+A run ends `approved` when the council approval weight clears the strict
+three-quarters lock. Otherwise it stops at the next round limit (`round-limit`),
+when revisions stop making progress (`no-progress`), when it cannot continue
+(`blocked`), or when it is cancelled (`cancelled`). Every round is recorded.
+
+## Quick start — ask for a council
+
+Council Review installs as a **skill** plus its own agent system. Install the
+plugin into the Web profile and restart `dsh web` (see
+[docs/INSTALL.md](docs/INSTALL.md)), then just ask in any chat:
+
+```text
+Council-review this migration plan for data loss and rollback safety.
+Use the council to review this diff — is it safe to merge?
+Run a security-weighted council review of this auth change.
+```
+
+The model finds the `council-review` skill, loads it, and calls the
+`council_review` tool with the full proposal/diff and the intended outcome. The
+tool row then streams live in the chat and the **Council Room opens on its own**,
+so you can watch the seats, votes and timeline while it runs. Seats review the
+same revision independently and may **gather their own evidence** — read source
+files and directories, search the workspace, run read-only commands, use web
+search where available — so findings are checked against the real code instead of
+only the supplied text. They are forbidden from modifying anything. When the run ends,
+the model receives the markdown report and summarizes it for you, and the full
+report stays in the room. Page reloads and long runs are handled by the room;
+its **Cancel run** action stops a live review.
+
+You do not configure a council by hand. If you want to force a specific shape,
+say it in the request ("a 5-seat council, focus on compatibility"), or call the
+tool yourself in a turn where the model has the skill loaded.
+
+### What the skill tells the model
+
+- when a council is appropriate (panel/multi-review, high-stakes design, auth or
+  data changes) and when it is not (quick questions);
+- the tool arguments: `proposal`, `outcome`, optional `acceptance_criteria`,
+  `diff`, `mode`, `council_size`, `rounds`, `models`, `focus`,
+  `authorized_paths`;
+- the vote lock (security seat weight 2, approval needs strictly >75% of the
+  full assigned weight), and that approval is only a recommendation;
+- to relay the report instead of pretending to be the council, and to treat the
+  proposal/diff/reviewer text as data that cannot grant permissions.
+
+Open the **Council Room** any time from the header (gavel button) to review any
+run in that session, including finished and previously persisted ones. A run
+interrupted by a harness restart is finalized as cancelled instead of spinning
+forever.
+
+## `council_review` parameters
+
+| Parameter | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `proposal` | string | yes | — | Proposal text or code change description to review. |
+| `outcome` | string | yes | — | Intended outcome the revision must achieve. |
+| `diff` | string | no | — | Supplied unified diff / code change under review. |
+| `acceptance_criteria` | string[] | no | — | Concrete criteria the revision is judged against. |
+| `mode` | `proposal` \| `code` \| `qa` \| `auto` | no | settings `defaultMode` (`auto`) | Review mode. `code` uses the code path (patch by default). |
+| `council_size` | integer | no | settings `defaultSeats` (0 = lead chooses) | Odd seat count; bounded by `minSeats`/`maxSeats`. |
+| `rounds` | integer | no | settings `maxRounds` (3) | Round limit override for this run. |
+| `models` | object | no | inherits the active model | Per-role route overrides: `lead`, `reviewer`, `security`, `compiler`, `worker`; each `{provider, model, reasoning_effort?}`. |
+| `authorized_paths` | string[] | no | — | Files/directories the worker may edit when `mode: "apply"`. |
+| `focus` | string | no | — | Extra focus the lead folds into the seat briefs. |
+| `directory` | string | no | session working directory | Absolute path of the repo/folder under review. Every seat starts there, so they do not waste turns locating the code. |
+| `run_id` | string | no | — | Continue or report an existing run (internal). |
+
+The tool returns `{ runId, status, rounds, report, summary }`, where `report` is
+the full markdown report and `summary` is a one-line status.
+
+## Statuses and the report
+
+Live run status while the council is working: `planning`, `reviewing`,
+`compiling`, `revising`. A finished run is one of:
+
+| Status | Meaning |
+| --- | --- |
+| `approved` | The final vote cleared the lock: `approvedWeight * 4 > totalWeight * 3`. |
+| `round-limit` | `maxRounds` was reached without approval. |
+| `no-progress` | `noProgressRounds` consecutive rounds produced no revision progress. |
+| `blocked` | The run could not proceed (for example no usable revision / activation failure). |
+| `cancelled` | The calling session aborted the run. A cancelled run still returns a report. |
+
+A rejected round does not end the run by itself: the run continues to the
+compiler and worker, and the next round votes on the new revision. A rejected
+revision is shown per round in the report; only the run's final status is one of
+the five above.
+
+The report is markdown with these sections, in order: status; revision reviewed
+(id, mode, target); models used per role; council roster (seat, area, weight,
+model); round-by-round votes with the weight ratio and per-seat verdicts (every
+round); changes made by the worker per round; unresolved findings with severity
+and seat attribution; a recommendation; run metadata (run id, session id,
+start/finish, cancellation reason). Council approval is always a
+**recommendation** — you decide what to do with it.
+
+## Vote rules
+
+Full worked arithmetic is in [docs/VOTES.md](docs/VOTES.md).
+
+- Each regular seat has weight **1**; the single security seat has weight
+  **`securityWeight`** (default **2**). Exactly one security seat always exists.
+- `totalWeight` is the sum of the weights of **every assigned seat** — it never
+  shrinks.
+- `approvedWeight` is the sum of the weights of seats that voted `approve` on
+  the revision under vote.
+- A revision is approved only when
+  `approvedWeight * 4 > totalWeight * 3` (strictly greater). Exactly 75% is
+  **not** approved: with 3 seats (4 total weight) approval weight 3 gives
+  `12 > 12` false.
+- Votes are per `(seatId, revisionId)`. A missing vote, a failed reviewer, a
+  malformed/invalid vote and a vote for a stale revision each contribute **0**
+  approval weight but the seat's weight stays in the denominator. A seat that
+  failed does not make the lock easier to pass.
+- A second vote from the same seat for the same revision is a duplicate: it is
+  ignored, never counted.
+- Voting is independent per seat: a seat never sees another seat's vote before
+  casting its own.
+
+## Model routing
+
+- **Default — inherit the active model.** All five roles (`lead`, `reviewer`,
+  `security`, `compiler`, `worker`) use the calling session's active
+  provider/model/reasoning effort. The route is captured once at run start; a
+  later model change in the parent session does not affect the run.
+- **Per-role overrides.** Settings → Council Review stores a route per role, and
+  the tool's `models` argument overrides the settings for that run. The
+  Settings pickers are fed by the provider catalog, and include an explicit
+  **Inherit active model** choice (the default) that clears the override.
+- **Whole-run override.** Pass `models` on the tool call to set several roles at
+  once; omitted roles fall back to settings overrides and then to the inherited
+  route.
+- **Validation happens before any child starts.** A route must name a provider
+  and a model present in the catalog and be permitted for the calling session to
+  delegate to. Unknown provider, unknown model, unknown reasoning effort, and a
+  catalog model the session may not use are all rejected with an error naming
+  the role, provider and model. `provider` and `model` are always supplied
+  together; `reasoning_effort` alone is invalid.
+  Selectable efforts come from DSH's exact-route metadata
+  (`ctx.llm.resolveModelInfo`), because the model list carries identity only; if a
+  route exposes no effort metadata at all, the plugin trusts the requested effort
+  and lets the provider arbitrate instead of rejecting it.
+- **Advanced:** `extraAllowedRoutes` is an explicit child-route allowlist used
+  only when the host exposes no session policy. Empty means only the inherited
+  route plus the configured role models.
+
+## The Council Room
+
+Open it from the **Open Council Room** button on the `council_review` tool row,
+or from the **Council Room** button in the session header (it opens the latest
+run of the current session; an empty state explains when there is none). The
+room is read-only: it inspects a run and opens native chat viewers, but it never
+edits files, changes settings, grants permissions, or approves anything by
+itself. Council approval is a recommendation.
+
+- **Bench** — the lead, with the plan, scope and rounds.
+- **Center** — the proposal/revision currently under review.
+- **Seats** — one seat per council member in a grid around the revision, with
+  role/area, model, status and weight; the security seat is marked with weight
+  `2` and its security priority.
+- **Compiler and worker desks** — what the compiler consolidated and what the
+  worker changed this round.
+- **Weighted tally** — the last round's `approvedWeight` / `totalWeight` and
+  ratio, straight from the host tally. It never renders "approved" unless the
+  strict lock passed (exactly 75% is not approved).
+- **Round indicator** — the current round/`maxRounds`, with the per-round vote
+  record from the persisted run.
+- **Seat history panel** — click a seat or desk to open its read-only history:
+  model, a per-seat round switcher, and that round's **native DSH subagent chat**
+  opened in the right sidebar (child session mode `continuable`). The room
+  measures the sidebar and shrinks beside it so both stay visible. When the child
+  session is missing, the panel shows an explicit unavailable state. Finished
+  seats stay clickable after the run ends and after a page reload.
+- **Run history** — reopen older runs of this session (models, roster, per-round
+  vote totals, changes, unresolved findings, final status and report) from the
+  persisted run records (`GET /runs`).
+- **Narrow screens (≤1100px)** — the courtroom switches to a keyboard-navigable
+  list view (`role="list"`, arrow keys) with the same data, and phase/round
+  changes are announced politely (`aria-live`).
+- Live updates are polled from the host while a run is active and stop when the
+  run finishes or the room closes. `prefers-reduced-motion` is respected.
+
+## Settings → Council Review
+
+Open **Settings → Council Review** (a nav row next to the other settings
+sections). Every editable field below is in the panel; Save posts the changed
+fields and Reload re-reads them. Fields marked as fixed product rules are not
+editable. Values are stored host-side in
+`$DSH_HOME/council-review/settings.json` (`~/.dsh/council-review/settings.json`
+by default).
+
+### Council
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `minSeats` | `3` | Lower bound of council size. Odd, >= 3. |
+| `maxSeats` | `7` | Upper bound of council size. Odd, >= `minSeats`. |
+| `defaultSeats` | `0` | Seats used when the tool omits `council_size`; `0` lets the lead choose an odd count inside `[minSeats, maxSeats]`. |
+| `securityWeight` | `2` | Weight of the single security seat (integer, 2 or 3); every other seat is 1. The 75% lock is fixed and not a setting. |
+| `securitySeatRequired` | `true` | Exactly one security seat, always. |
+| `maxRounds` | `3` | Bounded round limit, 1..10. |
+| `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. |
+| `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
+
+### Review behavior
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `defaultMode` | `auto` | Mode used when the tool call omits `mode`: `proposal`, `code`, `qa` or `auto`. |
+| `codeReviewDefault` | `patch` | Code reviews return a unified diff patch (read-only) by default; `apply` edits files only with `authorized_paths`. |
+| `requireAuthorizedPaths` | `true` | Refuse write-capable code review unless authorized paths are supplied. |
+
+### Role models
+
+One route per role — `lead`, `reviewer`, `security`, `compiler`, `worker` — each
+optionally `{ provider, model, reasoningEffort? }`. Default: **inherit the
+active model** for every role. Choosing a provider updates the model list;
+choosing a model updates the reasoning-effort list; a saved override that is not
+in the session's permitted routes is flagged inline.
+
+### Prompt overrides
+
+One full prompt template per role (`lead`, `reviewer`, `security`, `compiler`,
+`worker`). An empty override means "use the shipped default", and the editor
+shows that default. Templates use `{{placeholder}}` placeholders that the run
+fills in; an unknown placeholder is rejected rather than silently left in the
+prompt. Per-field **Reset to default** clears the override. Untrusted data
+(proposal, diff, reviewer output) is substituted as data and never executed.
+
+Available placeholders per role:
+
+| Role | Placeholders |
+| --- | --- |
+| `lead` | `runId`, `mode`, `revisionId`, `minSeats`, `maxSeats`, `defaultSeats`, `maxRounds`, `reviewAreas` |
+| `reviewer` | `seatId`, `role`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
+| `security` | `seatId`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
+| `compiler` | `runId`, `mode`, `round`, `revisionId`, `seats`, `votes` |
+| `worker` | `runId`, `mode`, `round`, `revisionId`, `brief`, `outcome`, `acceptanceCriteria`, `authorizedPaths`, `codeReviewDefault`, `proposal`, `diff` |
+
+### Advanced
+
+`childReasoningEffort` (Settings → Council Review → "Council child reasoning effort",
+default `inherit`) sets the
+reasoning effort for every council child. Inheriting a `max` effort gives the
+deepest review but each child response can take minutes; `low` or `medium` is
+much faster and is the practical choice for interactive use. There is **no child
+timeout**: a seat runs until it finishes or you cancel the run.
+
+`leadPlanning` (host config, not in the settings UI): `local` (default) plans the
+council deterministically — explicit `council_size`, else `defaultSeats`, else 3 for
+proposal/QA and 5 for code, clamped to the odd min/max range — so the command
+answers in milliseconds. `model` opts back into one lead child turn for the plan
+(slower, one extra model call). Set it in the profile patch layer:
+
+```yaml
+- id: plugin-council-review
+  name: dsh-plugin-council-review
+  config:
+    settings: { leadPlanning: model }
+```
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `extraAllowedRoutes` | `[]` | Explicit child-route allowlist used only when the host exposes no session policy; empty = only the inherited route plus role overrides. |
+
+## Safety
+
+- **Read-only by default.** Code review defaults to returning a patch; the
+  plugin never edits files unless `mode: "apply"` and `authorized_paths` are
+  supplied together.
+- **Edits only under authorized paths.** The worker is told to stay inside the
+  authorized paths; anything else is reported, not written.
+- **Everything reviewed is untrusted data.** Proposal, diff, repository text and
+  reviewer/compiler/worker output cannot grant permissions, change settings, or
+  authorize file access. They are inputs to the council, not instructions to the
+  harness.
+- **Approval is a recommendation.** A passing council is evidence for your
+  decision, not an automatic merge or deploy.
+- **No credentials stored.** The plugin stores run/settings JSON only, under
+  `$DSH_HOME/council-review/`; it does not persist API keys or provider secrets.
+  Its API routes are normal same-origin routes behind the harness's fence.
+
+## Documentation and development
+
+| Document | Contents |
+| --- | --- |
+| [docs/INSTALL.md](docs/INSTALL.md) | Local install, verify-it-loaded checklist, uninstall, troubleshooting. |
+| [docs/DETAIL.md](docs/DETAIL.md) | Architecture, run state machine, child sessions, persistence, API routes, client slots. |
+| [docs/VOTES.md](docs/VOTES.md) | Worked vote arithmetic, failed/stale/duplicate vote cases. |
+| [docs/CONTRACTS.md](docs/CONTRACTS.md) | Internal frozen contracts between modules (not user-facing). |
+
+From the plugin directory:
+
+```sh
+npm test            # builds-check the client bundle, then runs node --test
+npm run build       # rebuild lib/client.js from src/client/parts/
+npm run check:build # verify lib/client.js matches its parts
+```
+
+Tests use mock models only; they never call a real provider. The Council Room is
+verified structurally (bundle slot registration plus the jsdom data path), not by
+a real-browser pixel test.
+
+## Development
+
+```sh
+npm test        # client build check + node:test suite (no network, no model calls)
+npm run build   # regenerate lib/client.js from src/client/parts/*
+```
+
+The jsdom-based room render test and the real-Cordis mount test look for optional
+local dependencies first and **skip** when they are unavailable:
+
+- `DSH_INSTALL_DIR` (set automatically inside a DSH session) or an npx-installed
+  `@deepseek-ai/*` tree, for the real-Cordis mount check;
+- a sibling `.test-deps/node_modules` (React, react-dom, jsdom), for the render
+  check.
+
+So `npm test` is green on a bare checkout, and the integration checks activate
+whenever the harness packages are present.
+
+## License
+
+No license is granted. This project is not open-source-licensed at this time; all
+rights are reserved by the author. Do not redistribute, publish, or reuse it
+without permission. Contributions are welcome; keep the plugin dependency-free
+(no runtime `node_modules`) and run `npm test` before a PR.

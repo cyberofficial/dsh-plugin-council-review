@@ -1,0 +1,274 @@
+/*
+ * Council Room / Settings client render regression (Lead-owned).
+ *
+ * Why this file exists: the bundle can register every slot correctly and still
+ * throw the moment a component actually renders (a missing shared binding did
+ * exactly that: opening the Council Room raised `ReferenceError: ARIA_LIVE is
+ * not defined`, React unmounted the header button, and the button "vanished").
+ * Static registration assertions cannot catch that, so this test mounts the
+ * REAL bundle with the REAL React + jsdom and:
+ *   - clicks the session-header Council Room button and asserts the courtroom
+ *     renders (bench, proposal, one seat per council seat, compiler + worker
+ *     desks, weighted tally) and the 75% case renders as NOT approved;
+ *   - renders the council_review tool row (Open Council Room present);
+ *   - renders the Settings → Council Review section after GET /config.
+ * Any render-time exception fails the test with React's captured error.
+ *
+ * In-process only: no profile is installed/started, no model is called.
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const testDir = dirname(fileURLToPath(import.meta.url))
+const root = dirname(testDir)
+const deps = process.env.DSH_TEST_DEPS || join(dirname(root), '.test-deps', 'node_modules')
+const hasDeps = existsSync(join(deps, 'react')) && existsSync(join(deps, 'react-dom')) && existsSync(join(deps, 'jsdom'))
+
+/** Resolve React and react-dom from the same physical copy (pnpm layouts can duplicate React). */
+function loadReactStack() {
+  const require = createRequire(realpathSync(join(deps, 'react-dom', 'index.js')))
+  return {
+    React: require('react'),
+    ReactDOMClient: require('react-dom/client'),
+    JSDOM: createRequire(realpathSync(join(deps, 'jsdom', 'lib', 'api.js')))('jsdom').JSDOM,
+  }
+}
+
+/** Build a jsdom window with the globals the bundle expects. */
+function makeDom(JSDOM) {
+  const dom = new JSDOM('<!doctype html><html><body><div id="header-root"></div><div id="row-root"></div><div id="settings-root"></div></body></html>', {
+    url: 'http://127.0.0.1:3080/chat',
+    pretendToBeVisual: true,
+  })
+  const { window } = dom
+  window.matchMedia = window.matchMedia ?? (query => ({
+    matches: false,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  }))
+  window.HTMLElement.prototype.scrollIntoView = function scrollIntoView() {}
+  return dom
+}
+
+/** Same-origin API stub with one 75%-rejected run, one config document. */
+function installFetch(window) {
+  const now = new Date().toISOString()
+  const run = {
+    runId: 'run-render-1',
+    sessionId: 'session-render',
+    title: 'Render review',
+    status: 'changes-requested',
+    mode: 'proposal',
+    round: 1,
+    maxRounds: 3,
+    createdAt: now,
+    updatedAt: now,
+    startedAt: now,
+    finishedAt: now,
+    seq: 4,
+    revision: { id: 'rev-1', label: 'Initial revision', kind: 'proposal', target: 'proposal', length: 20, body: 'The proposal body under review.' },
+    proposal: 'The proposal body under review.',
+    models: { lead: { provider: 'acme', model: 'model-flash', display: 'acme/model-flash', inherited: true }, inherited: true, perRoleOverrides: {} },
+    plan: { goal: 'ship it safely' },
+    council: {
+      size: 3,
+      totalWeight: 4,
+      threshold: 0.75,
+      securitySeatId: 'seat-3',
+      seats: [
+        { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', brief: 'b' },
+        { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', brief: 'b' },
+        { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', brief: 'b' },
+      ],
+    },
+    seats: [
+      { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted', model: { display: 'acme/model-flash', inherited: true }, sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-1', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true }] },
+      { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'failed', model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
+      { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'voted', model: { display: 'acme/model-flash', inherited: true }, sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-3', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true }] },
+    ],
+    voteRounds: [{
+      round: 1,
+      revisionId: 'rev-1',
+      decision: 'revise',
+      tally: {
+        revisionId: 'rev-1',
+        totalWeight: 4,
+        approvedWeight: 3,
+        rejectedWeight: 0,
+        invalidWeight: 0,
+        missingWeight: 1,
+        approvedWeightShare: 0.75,
+        threshold: 0.75,
+        approved: false,
+        seats: [],
+        invalidVoteCount: 0,
+        duplicateVoteCount: 0,
+      },
+      votes: [
+        { seatId: 'seat-1', verdict: 'approve', summary: 'ok', findingsCount: 0, stoppedAt: now },
+        { seatId: 'seat-3', verdict: 'approve', summary: 'ok', findingsCount: 0, stoppedAt: now },
+      ],
+      findings: [],
+    }],
+    compiler: { status: 'idle', sessions: [], outputPreview: '', findingCount: 0, disagreements: [], unresolvedSecurity: [] },
+    worker: { status: 'idle', sessions: [], changeSummary: '', patch: '', stoppedAt: null },
+    timeline: [{ seq: 1, at: now, phase: 'planned', message: 'council of 3 seats (weight 4)' }, { seq: 4, at: now, phase: 'tallied', message: 'round 1: 3/4 approval (75%)', approved: false }],
+    report: '# Council report\n\nchanges requested at exactly 75%',
+  }
+  const config = {
+    config: { minSeats: 3, maxSeats: 7, defaultSeats: 0, securityWeight: 2, securitySeatRequired: true, maxRounds: 3, concurrency: 3, noProgressRounds: 1, defaultMode: 'auto', codeReviewDefault: 'patch', requireAuthorizedPaths: true, roleModels: {}, prompts: {}, extraAllowedRoutes: [] },
+    defaults: { minSeats: 3, maxSeats: 7, maxRounds: 3 },
+    catalog: [{ provider: 'acme', name: 'Command Code', models: [{ model: 'model-flash', name: 'Flash', reasoningEfforts: ['off', 'max'] }] }],
+    allowedRoutes: null,
+    promptPlaceholders: { reviewer: ['runId'], lead: ['runId'] },
+  }
+  const respond = body => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
+  window.fetch = (input) => {
+    const url = new URL(String(input), 'http://127.0.0.1:3080/')
+    if (url.pathname.endsWith('/config')) return respond(config)
+    if (url.pathname.endsWith('/runs')) {
+      if (url.searchParams.get('runId')) return respond({ run })
+      return respond({ runs: [{ runId: run.runId, title: run.title, status: run.status, round: run.round, maxRounds: run.maxRounds, createdAt: now, updatedAt: now, sessionId: run.sessionId, approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 3, openable: true, cancelled: false }] })
+    }
+    if (url.pathname.endsWith('/progress')) return respond({ seq: 0, events: [] })
+    return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'not found' }) })
+  }
+}
+
+/** Load the built bundle and capture its plugin definition. */
+function loadBundle(window, React, ReactDOM) {
+  const source = readFileSync(join(root, 'lib', 'client.js'), 'utf8')
+  let capture
+  window.__ModuleLoader__ = { load: spec => { capture = spec } }
+  const factory = new Function('window', 'document', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'URL', 'URLSearchParams', 'console', source)
+  factory(window, window.document, window.fetch, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, console)
+  assert.ok(capture !== undefined, 'bundle did not call window.__ModuleLoader__.load')
+  assert.equal(capture.id, 'dsh-plugin-council-review')
+  return capture.factory(id => {
+    if (id === 'react') return React
+    if (id === 'react-dom') return ReactDOM
+    throw new Error(`unexpected require(${JSON.stringify(id)}) from the browser bundle`)
+  })
+}
+
+/** Minimal slot host that mirrors the registration-time contract. */
+function createClientCtx() {
+  const registrations = []
+  const listeners = new Map()
+  const ctx = {
+    effect(fn) { return fn() },
+    inject(_names, cb) { return cb() },
+    on(name, listener) { listeners.set(name, listener); return () => {} },
+    get() { return undefined },
+    slots: {
+      inject(_name, cb) { return cb() },
+      register(options, component) { registrations.push({ options, component }); return () => {} },
+    },
+  }
+  return { ctx, registrations, listeners }
+}
+
+/** Mount a component into a fresh jsdom root and return its unmount handle. */
+async function mount(React, ReactDOMClient, element, id, doc) {
+  const container = doc.getElementById(id)
+  const root = ReactDOMClient.createRoot(container)
+  root.render(element)
+  await new Promise(resolve => setTimeout(resolve, 350))
+  return { root, container }
+}
+
+test('bundle renders the Council Room, the tool row and the settings section without throwing', { skip: !hasDeps }, async () => {
+  const { React, ReactDOMClient, JSDOM } = loadReactStack()
+  const dom = makeDom(JSDOM)
+  const { window } = dom
+  // react-dom reads these from the global scope while rendering.
+  globalThis.window = window
+  globalThis.document = window.document
+  Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
+  installFetch(window)
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(event.error ?? new Error(String(event.message))))
+  window.addEventListener('unhandledrejection', event => errors.push(event.reason))
+  const originalError = console.error
+  console.error = (...args) => {
+    const error = args.find(value => value instanceof Error)
+    if (error !== undefined) errors.push(error)
+    originalError(...args)
+  }
+
+  try {
+    const plugin = loadBundle(window, React, createRequire(realpathSync(join(deps, 'react-dom', 'index.js')))('react-dom'))
+    const { ctx, registrations, listeners } = createClientCtx()
+    plugin.apply(ctx)
+    assert.ok(registrations.length >= 4, 'expected tool row, header action and settings surfaces')
+    const names = registrations.map(entry => `${entry.options.name}${entry.options.key ? '/' + entry.options.key : ''}${entry.options.id ? '#' + entry.options.id : ''}`)
+    assert.ok(names.includes('tool.call.toolview/council_review'), `tool row missing: ${names.join(', ')}`)
+    assert.ok(names.includes('conversation.session.header.utilities#council-review-room-button'), `header button missing: ${names.join(', ')}`)
+    assert.ok(names.includes('settings.section#council-review'), `settings section missing: ${names.join(', ')}`)
+
+    // 1. Header button click mounts the courtroom (this used to throw and unmount).
+    const Header = registrations.find(entry => entry.options.name === 'conversation.session.header.utilities').component
+    const header = await mount(React, ReactDOMClient, React.createElement(Header, { sessionId: 'session-render' }), 'header-root', window.document)
+    const button = header.container.querySelector('button')
+    assert.ok(button !== null, 'Council Room header button did not render')
+    button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 500))
+
+    const room = window.document.querySelector('.dshCouncilRoom')
+    assert.ok(room !== null, `room did not render after click (errors: ${errors.map(error => error && error.message).join(' | ')})`)
+    const roomText = room.textContent
+    assert.match(roomText, /Lead at the bench/u)
+    assert.match(roomText, /Initial revision/u)
+    assert.match(roomText, /Security/u, 'security seat must render')
+    assert.match(roomText, /2 votes/u, 'security seat must show its double weight')
+    assert.match(roomText, /Compiler/u)
+    assert.match(roomText, /Worker/u)
+    assert.match(roomText, /Round 1\/3/u)
+    // 2. Exactly 75% must never display as approved.
+    assert.match(roomText, /3\/4/u)
+    assert.match(roomText, /Not approved/u)
+    assert.doesNotMatch(roomText, /^Approved$/mu, 'exactly 75% must not render as approved')
+    assert.equal(room.querySelectorAll('.dshCouncilSeat').length, 3, 'one seat card per council seat')
+    // 3. The report and per-round votes are present.
+    assert.match(roomText, /Changes requested/u)
+    header.root.unmount()
+
+    // 4. Tool row renders with its Open Council Room action.
+    const Row = registrations.find(entry => entry.options.name === 'tool.call.toolview').component
+    const opened = []
+    const row = await mount(React, ReactDOMClient, React.createElement(Row, {
+      phase: 'result',
+      block: { args: { text: () => 'Review the migration plan' }, isError: false, content: [] },
+      sessionId: 'session-render',
+      openRoomForSession: (...args) => opened.push(args),
+    }), 'row-root', window.document)
+    assert.match(row.container.textContent, /Review the migration plan/u)
+    const openButton = [...row.container.querySelectorAll('button')].find(element => /Open Council Room/u.test(element.textContent))
+    assert.ok(openButton !== undefined, 'tool row lost its Open Council Room action')
+    openButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    assert.equal(opened.length, 1, 'Open Council Room must call the room opener')
+    row.root.unmount()
+
+    // 5. Settings section renders its editable fields after GET /config.
+    const Settings = registrations.find(entry => entry.options.name === 'settings.section').component
+    const settings = await mount(React, ReactDOMClient, React.createElement(Settings, {}), 'settings-root', window.document)
+    const settingsText = settings.container.textContent
+    assert.match(settingsText, /Council Review/u)
+    assert.match(settingsText, /Maximum rounds|Max rounds/u)
+    assert.ok(settings.container.querySelectorAll('input, select, textarea').length >= 10, 'settings section must render editable controls')
+    settings.root.unmount()
+
+    assert.deepEqual(errors.map(error => String(error instanceof Error ? error.message : error)), [], 'no render/console error is allowed')
+  } finally {
+    console.error = originalError
+    dom.window.close()
+  }
+})

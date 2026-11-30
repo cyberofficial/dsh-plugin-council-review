@@ -1,0 +1,33 @@
+# Dependencies (this plugin has none at runtime; never commit installed trees)
+node_modules/
+.pnpm-store/
+
+# Local build and scratch output
+.tmp/
+*.tmp
+*.tgz
+*.log
+.cache/
+
+# Test and coverage output
+coverage/
+.nyc_output/
+test-results/
+*.tap
+
+# Environment files and credentials
+.env
+.env.*
+*.local
+!.env.example
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# NOTE: lib/client.js is intentionally tracked. DSH serves it as the browser
+# half; it is generated from src/client/parts/*.js by `npm run build`, and the
+# test suite fails when it drifts from those sources.

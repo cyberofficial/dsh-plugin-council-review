@@ -1,0 +1,57 @@
+{
+  "name": "dsh-plugin-council-review",
+  "version": "0.4.4",
+  "description": "Council Review for DeepSeek Harness: a lead assembles a weighted council of independent reviewers, seats vote on a revision, a compiler consolidates findings, and a worker revises for the next round \u2014 with a courtroom-inspired Council Room, per-seat chat histories, and a full settings section.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "skills",
+    "cordis.patch.yml",
+    "README.md",
+    "docs",
+    "icon.svg"
+  ],
+  "scripts": {
+    "build": "node scripts/build-client.mjs",
+    "check:build": "node scripts/build-client.mjs --check",
+    "test": "npm run check:build && node --test",
+    "check": "npm pack --dry-run"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "author": "Council Review contributors",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "council",
+    "code-review",
+    "multi-agent",
+    "review"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true
+}
