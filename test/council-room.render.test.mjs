@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 const testDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(testDir)
 const deps = process.env.DSH_TEST_DEPS || join(dirname(root), '.test-deps', 'node_modules')
+const LONG_REVISION_BODY = Array.from({ length: 300 }, (_, index) => `line ${index + 1} of a deliberately long revision that must stay fully viewable`).join('\n')
 const hasDeps = existsSync(join(deps, 'react')) && existsSync(join(deps, 'react-dom')) && existsSync(join(deps, 'jsdom'))
 
 /** Resolve React and react-dom from the same physical copy (pnpm layouts can duplicate React). */
@@ -60,6 +61,7 @@ function makeDom(JSDOM) {
 /** Same-origin API stub with one 75%-rejected run, one config document. */
 function installFetch(window) {
   const now = new Date().toISOString()
+  const longBody = LONG_REVISION_BODY
   const run = {
     runId: 'run-render-1',
     sessionId: 'session-render',
@@ -73,8 +75,8 @@ function installFetch(window) {
     startedAt: now,
     finishedAt: now,
     seq: 4,
-    revision: { id: 'rev-1', label: 'Initial revision', kind: 'proposal', target: 'proposal', length: 20, body: 'The proposal body under review.' },
-    proposal: 'The proposal body under review.',
+    revision: { id: 'rev-1', label: 'Initial revision', kind: 'proposal', target: 'proposal', length: longBody.length, body: longBody },
+    proposal: longBody,
     models: { lead: { provider: 'acme', model: 'model-flash', display: 'acme/model-flash', inherited: true }, inherited: true, perRoleOverrides: {} },
     plan: { goal: 'ship it safely' },
     council: {
@@ -227,6 +229,20 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     const roomText = room.textContent
     assert.match(roomText, /Lead at the bench/u)
     assert.match(roomText, /Initial revision/u)
+    // The revision block must never truncate the revision: the whole body is in
+    // the DOM, collapsed visually, with a toggle to reveal all of it.
+    const bodyEl = room.querySelector('.dshCouncilProposalBody')
+    assert.ok(bodyEl !== null, 'revision body missing')
+    assert.equal(bodyEl.textContent, LONG_REVISION_BODY, 'the full revision text must be rendered (no slicing)')
+    assert.ok(bodyEl.className.includes('Collapsed'), 'a long revision starts collapsed')
+    const toggle = [...room.querySelectorAll('button')].find(button => /Show full revision/u.test(button.textContent || ''))
+    assert.ok(toggle !== undefined, 'a show-full-revision toggle must exist')
+    assert.match(toggle.textContent, /300 lines/u)
+    toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const expanded = room.querySelector('.dshCouncilProposalBody')
+    assert.ok(expanded.className.includes('Expanded'), 'toggle must expand the revision')
+    assert.equal(expanded.textContent, LONG_REVISION_BODY, 'expanding must not lose text')
     assert.match(roomText, /Security/u, 'security seat must render')
     assert.match(roomText, /2 votes/u, 'security seat must show its double weight')
     assert.match(roomText, /Compiler/u)

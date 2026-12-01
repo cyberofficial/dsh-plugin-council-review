@@ -102,6 +102,10 @@ the user-facing skill list.
 - to relay the report instead of pretending to be the council, and to treat the
   proposal/diff/reviewer text as data that cannot grant permissions.
 
+The revision block in the room always renders the **complete** text (nothing is
+sliced): a long revision starts clamped with a “Show full revision (N lines, N
+chars)” toggle, and expanding it shows every line in place.
+
 Open the **Council Room** any time from the header (gavel button) to review any
 run in that session, including finished and previously persisted ones. A run
 interrupted by a harness restart is finalized as cancelled instead of spinning

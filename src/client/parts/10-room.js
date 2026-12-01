@@ -41,7 +41,10 @@ css(`
 .dshCouncilProposal{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
 .dshCouncilProposalHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dshCouncilProposalTitle{margin:0;font-size:13px;font-weight:600}
-.dshCouncilProposalBody{margin:0;font:12px/1.55 var(--ds-font-family-code,monospace);white-space:pre-wrap;word-break:break-word;max-height:190px;overflow:auto;color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary))}
+.dshCouncilProposalBody{margin:0;font:12px/1.55 var(--ds-font-family-code,monospace);white-space:pre-wrap;word-break:break-word;overflow:auto;color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary))}
+.dshCouncilProposalBodyCollapsed{max-height:220px}
+.dshCouncilProposalBodyExpanded{max-height:none;overflow:visible}
+.dshCouncilProposalToggle{align-self:flex-start}
 .dshCouncilSeats{display:grid;grid-template-columns:repeat(var(--dsh-council-cols,3),minmax(0,1fr));gap:10px}
 .dshCouncilSeat{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;display:flex;flex-direction:column;gap:6px;text-align:left;cursor:pointer;font:inherit;color:inherit;transition:border-color .14s ease,background .14s ease}
 .dshCouncilSeat:hover,.dshCouncilSeat:focus-visible{border-color:var(--dsw-alias-border-l4,var(--dsw-alias-border-l3));background:var(--dsw-alias-bg-layer-2)}
@@ -573,6 +576,7 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
   const [round, setRound] = React.useState(0)
   const [announcement, setAnnouncement] = React.useState('')
   const [cancelling, setCancelling] = React.useState(false)
+  const [revisionExpanded, setRevisionExpanded] = React.useState(false)
   const narrow = useMediaQuery('(max-width: 1100px)')
 
   // The tool row opens the room a few hundred ms before the host persists the
@@ -620,6 +624,13 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
     return () => { cancelled = true; clearInterval(timer) }
   }, [selected])
 
+  const revisionText = String(
+    (run && (run.revision && run.revision.body !== undefined ? run.revision.body : run.proposal)) || '',
+  )
+  // A new revision starts collapsed; the full text is always one click away.
+  React.useEffect(() => {
+    setRevisionExpanded(false)
+  }, [run && run.revision && run.revision.id, effectiveRunId])
   const seats = run && Array.isArray(run.seats) ? run.seats : []
   const selectedSeat = selected && selected.kind === 'seat'
     ? seats.find(seat => seat.seatId === selected.seatId) || null
@@ -742,8 +753,21 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
                       : null,
                     run && run.revision && Number.isFinite(run.revision.length) ? h('span', { className: 'dshCouncilToolMeta' }, String(run.revision.length) + ' chars') : null,
                   ),
-                  h('p', { className: 'dshCouncilProposalBody' },
-                    String((run && (run.revision && run.revision.body !== undefined ? run.revision.body : run.proposal)) || '').slice(0, 4000) || 'No revision body recorded.'),
+                  h('p', {
+                    className: 'dshCouncilProposalBody '
+                      + (revisionExpanded ? 'dshCouncilProposalBodyExpanded' : 'dshCouncilProposalBodyCollapsed'),
+                  },
+                    revisionText || 'No revision body recorded.'),
+                  revisionText !== ''
+                    ? h('button', {
+                      type: 'button',
+                      className: 'dshCouncilButton dshCouncilProposalToggle',
+                      'aria-expanded': revisionExpanded ? 'true' : 'false',
+                      onClick: () => setRevisionExpanded(value => !value),
+                    }, revisionExpanded
+                      ? 'Collapse revision'
+                      : 'Show full revision (' + String(revisionText.split('\n').length) + ' lines, ' + String(revisionText.length) + ' chars)')
+                    : null,
                 ),
                 // The council: one seat per lead-selected reviewer, fixed across rounds.
                 h('div', null,
