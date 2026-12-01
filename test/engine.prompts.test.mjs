@@ -180,6 +180,9 @@ test('round 2+ reviewers and the worker see the CURRENT revised body, and childr
     assert.doesNotMatch(prompt, /do not call any other tool/iu, 'children must not be forbidden from gathering context')
   }
   assert.match(reviewer, /web search/iu, 'reviewers may use web search when available')
+  assert.match(reviewer, /"council-review-seat" skill/u, 'a seat must be told which protocol skill to load')
+  assert.match(worker, /"council-review-worker" skill/u)
+  assert.match(DEFAULT_PROMPTS.compiler, /"council-review-compiler" skill/u)
 })
 
 test('reviewer and worker prompts carry the run working directory', () => {

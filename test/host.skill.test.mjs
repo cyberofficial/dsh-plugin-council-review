@@ -78,6 +78,21 @@ async function waitForRun(home, statuses, timeoutMs = 15000) {
   throw new Error(`no run reached ${statuses.join('/')} within ${timeoutMs}ms`)
 }
 
+test('role protocol skills define the required reply format', async () => {
+  for (const [dir, marker] of [
+    ['council-review-seat', /"verdict"/u],
+    ['council-review-compiler', /"findings"/u],
+    ['council-review-worker', /"changeSummary"/u],
+  ]) {
+    const text = await readFile(join(root, 'skills', dir, 'SKILL.md'), 'utf8')
+    const skill = parseSkill(text, `skills/${dir}/SKILL.md`, { userInvocable: false })
+    assert.ok(skill.content.length > 800, `${dir} must be a real protocol`)
+    assert.match(skill.content, /structured_output/u, `${dir} must demand the structured_output call`)
+    assert.match(skill.content, marker, `${dir} must document its reply fields`)
+    assert.equal(skill.invocation.userInvocable, false)
+  }
+})
+
 test('bundled SKILL.md parses and documents the council_review call', async () => {
   const text = await readFile(SKILL_FILE, 'utf8')
   const skill = parseSkill(text, SKILL_FILE)
@@ -98,8 +113,16 @@ test('registerHost registers the skill, the default-on tool and the four routes'
     const { ctx, skills, tools } = makeCtx()
     const summary = await registerHost(ctx, { home })
     assert.deepEqual(summary, { skill: true, tool: true, routes: 4 })
-    assert.equal(skills.length, 1)
-    assert.equal(skills[0].name, 'council-review')
+    assert.equal(skills.length, 4)
+    assert.deepEqual(skills.map(skill => skill.name).sort(), [
+      'council-review', 'council-review-compiler', 'council-review-seat', 'council-review-worker',
+    ])
+    const entry = skills.find(skill => skill.name === 'council-review')
+    assert.equal(entry.invocation.userInvocable, true, 'the entry skill stays user-invocable')
+    for (const roleSkill of skills.filter(skill => skill.name !== 'council-review')) {
+      assert.equal(roleSkill.invocation.modelInvocable, true, `${roleSkill.name} must be model-invocable`)
+      assert.equal(roleSkill.invocation.userInvocable, false, `${roleSkill.name} must not clutter the user catalog`)
+    }
     assert.equal(tools.length, 1)
     assert.equal(tools[0].name, 'council_review')
     assert.equal(typeof tools[0].execute, 'function')

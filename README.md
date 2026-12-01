@@ -72,6 +72,24 @@ You do not configure a council by hand. If you want to force a specific shape,
 say it in the request ("a 5-seat council, focus on compatibility"), or call the
 tool yourself in a turn where the model has the skill loaded.
 
+### Role protocol skills
+
+Four skills ship with the plugin:
+
+| Skill | Loaded by | Purpose |
+| --- | --- | --- |
+| `council-review` | model, when the user asks for a council | when to run a council, tool arguments, the lock, safety rules |
+| `council-review-seat` | every reviewer / security child | evidence gathering, finding fields, verdict rule, exact reply JSON |
+| `council-review-compiler` | the compiler child | dedupe, attribution, minority/disagreement/security rules, reply JSON |
+| `council-review-worker` | the worker child | revise rules, patch/apply limits, per-finding notes, reply JSON |
+
+The seat, compiler and worker task messages start with a **reply-protocol
+instruction**: they must load their role skill (`council-review-seat`, etc.) before
+working, because it defines the required final reply (`structured_output` call with
+the exact JSON fields). If a child cannot load the skill, the same format is
+repeated inline as a fallback. Role skills are model-only, so they do not clutter
+the user-facing skill list.
+
 ### What the skill tells the model
 
 - when a council is appropriate (panel/multi-review, high-stakes design, auth or

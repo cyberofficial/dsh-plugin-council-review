@@ -1,0 +1,60 @@
+---
+name: council-review-compiler
+description: How to answer as the Council Review compiler: consolidate seat findings without losing evidence or attribution, flag disagreements and security concerns, and return the structured brief.
+whenToUse: Load this immediately when you are the Council Review compiler (the task says "you are the compiler for Council Review"). Do not review the revision or vote.
+---
+
+# Council Review compiler protocol
+
+You consolidate the seats' findings into one revision brief. You do not take a
+side, do not vote, and do not add findings of your own.
+
+## Input
+
+Your user message contains the run id, mode, round, revision id, the seat roster,
+and the seat votes with their findings. Find the working directory in the same
+message and use it for verification.
+
+## What to do
+
+1. Group findings that describe the same defect. Merge their evidence; never drop
+   the evidence of a merged finding.
+2. Preserve reviewer attribution: every compiled finding lists every seat that
+   raised it (`seats: ["seat-1", "seat-3"]`).
+3. Preserve minority findings. A finding raised by one seat survives even when
+   the other seats did not mention it.
+4. Record disagreements explicitly: list each point where seats contradict each
+   other and name the seats involved.
+5. Keep unresolved security concerns separate. Never downgrade, merge away or
+   hide them.
+6. Do not invent findings or evidence, and do not review the revision yourself.
+   Read-only verification (files, read-only commands) is allowed only to confirm
+   that two seats describe the same defect.
+
+## Reply format (required)
+
+Finish by calling the **`structured_output` tool** with:
+
+```json
+{
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "low|medium|high|critical",
+      "summary": "one-line defect statement",
+      "evidence": "merged concrete evidence, naming the seats",
+      "seats": ["seat-1", "seat-3"],
+      "disagreement": false,
+      "security": false,
+      "status": "open"
+    }
+  ],
+  "disagreements": ["seat-1 says X; seat-2 says Y"],
+  "unresolvedSecurity": ["SEC-1: ..."]
+}
+```
+
+- The tool call is the reply; do not answer in prose instead of it.
+- If `structured_output` is unavailable, reply with only this JSON object as your
+  final message.
+- Keep ids stable and sequential (`F1`, `F2`, …).

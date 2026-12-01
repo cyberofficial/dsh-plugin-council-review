@@ -218,9 +218,13 @@ export function collectUnresolvedFindings({ rounds })
 
 Entry: `export const inject = ['tools', 'skills', 'subagents', 'llm', 'sessionProjections', 'connection']`
 
-User-facing entry point: the **skill**. `apply()` registers
-`skills/council-review/SKILL.md` through `ctx.skills.register` (name `council-review`,
-model- and user-invocable). The skill tells the model when a council is appropriate, the
+User-facing entry point: the **skill**. `apply()` registers four skills through
+`ctx.skills.register`: `council-review` (model- and user-invocable) plus the
+role protocols `council-review-seat`, `council-review-compiler` and
+`council-review-worker` (model-invocable only). Each role protocol defines that
+child's evidence rules and required `structured_output` reply, and every child
+task prompt begins by instructing the child to load its role skill (the inline
+format is the fallback). The skill tells the model when a council is appropriate, the
 `council_review` tool arguments, the fixed vote lock, and the safety rules.
 
 Model-facing entry point: the **`council_review` tool**, always registered. `execute` runs the

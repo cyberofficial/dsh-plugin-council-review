@@ -49,6 +49,12 @@ served bundle is stale.
 
 ## Entry points
 
+- **Role protocol skills.** The plugin also registers `council-review-seat`,
+  `council-review-compiler` and `council-review-worker` (model-invocable only).
+  Every child task message begins with an instruction to load its role skill; the
+  skill defines the evidence rules and the exact `structured_output` reply shape.
+  The inline format in the prompt remains the fallback when a child cannot load a
+  skill.
 - **`council-review` skill (user-facing).** `apply()` reads
   `skills/council-review/SKILL.md` and registers it through `ctx.skills.register`.
   The model loads the skill when the user asks for a council (or when the task

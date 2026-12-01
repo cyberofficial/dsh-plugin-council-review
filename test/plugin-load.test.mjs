@@ -148,7 +148,11 @@ test('plugin load: apply registers the council_review tool, routes and schema', 
   // 0. The user-facing entry point is the skill: the model loads it, then calls
   //    the council_review tool (whose row and room stream live in the chat).
   const councilSkills = harness.skills.filter(definition => definition.name === 'council-review')
-  assert.equal(councilSkills.length, 1, 'expected exactly one council-review skill')
+  assert.equal(councilSkills.length, 1, 'expected exactly one council-review entry skill')
+  assert.equal(harness.skills.length, 4, 'expected the entry skill plus three role protocol skills')
+  assert.deepEqual(harness.skills.map(skill => skill.name).sort(), [
+    'council-review', 'council-review-compiler', 'council-review-seat', 'council-review-worker',
+  ])
   const skill = councilSkills[0]
   assert.ok(typeof skill.description === 'string' && skill.description.length > 20, 'skill description missing')
   assert.ok(typeof skill.content === 'string' && /council_review/u.test(skill.content), 'skill must document the council_review call')
