@@ -285,3 +285,30 @@ test('roundProgress distinguishes new revision, identical revision, and no-chang
 test('tallyVotes requires a revision id', () => {
   assert.throws(() => tallyVotes({ seats: [], votes: [] }), TypeError)
 })
+
+
+test('disabling the security seat keeps an odd all-weight-1 council (no 50/50 tie)', () => {
+  const plan = planCouncil({ size: 3, minSeats: 3, maxSeats: 7, securitySeatRequired: false })
+  assert.equal(plan.size, 3)
+  assert.equal(plan.seats.length, 3)
+  assert.equal(plan.securitySeatId, undefined)
+  assert.ok(plan.seats.every(seat => seat.kind === 'regular' && seat.weight === 1))
+  assert.ok(plan.seats.every(seat => seat.area !== 'security'), 'no seat is labelled security when disabled')
+  assert.equal(plan.totalWeight, 3, 'an odd council has odd total weight')
+  assert.equal(plan.totalWeight % 2, 1, 'odd denominator prevents a 50/50 tie')
+
+  // 2 of 3 approvals is 8 > 9? no; 3 of 3 is 12 > 9, yes.
+  const votes = verdicts => plan.seats.map((seat, index) => ({ seatId: seat.id, revisionId: 'rev-1', verdict: verdicts[index] }))
+  const two = tallyVotes({ seats: plan.seats, votes: votes(['approve', 'approve', 'reject']), revisionId: 'rev-1' })
+  assert.equal(two.approved, false)
+  assert.equal(two.approvedWeight, 2)
+  assert.equal(two.totalWeight, 3)
+  const three = tallyVotes({ seats: plan.seats, votes: votes(['approve', 'approve', 'approve']), revisionId: 'rev-1' })
+  assert.equal(three.approved, true)
+  assert.equal(three.approvedWeight, 3)
+
+  const five = planCouncil({ size: 5, minSeats: 3, maxSeats: 7, securitySeatRequired: false })
+  assert.equal(five.seats.length, 5)
+  assert.equal(five.totalWeight, 5)
+  assert.equal(five.securitySeatId, undefined)
+})

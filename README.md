@@ -162,7 +162,9 @@ start/finish, cancellation reason). Council approval is always a
 Full worked arithmetic is in [docs/VOTES.md](docs/VOTES.md).
 
 - Each regular seat has weight **1**; the single security seat has weight
-  **`securityWeight`** (default **2**). Exactly one security seat always exists.
+  **`securityWeight`** (default **2**). The security seat can be disabled in
+  Settings: the council then keeps its odd seat count with every seat at weight
+  1, so the lock still cannot tie.
 - `totalWeight` is the sum of the weights of **every assigned seat** — it never
   shrinks.
 - `approvedWeight` is the sum of the weights of seats that voted `approve` on
@@ -260,7 +262,7 @@ by default).
 | `maxSeats` | `7` | Upper bound of council size. Odd, >= `minSeats`. |
 | `defaultSeats` | `0` | Seats used when the tool omits `council_size`; `0` lets the lead choose an odd count inside `[minSeats, maxSeats]`. |
 | `securityWeight` | `2` | Weight of the single security seat (integer, 2 or 3); every other seat is 1. The 75% lock is fixed and not a setting. |
-| `securitySeatRequired` | `true` | Exactly one security seat, always. |
+| `securitySeatRequired` | `true` | When on, one dedicated security seat carries `securityWeight`. When off, no security seat is seated: every seat weighs 1 and the seat count stays odd, so the weighted lock cannot tie 50/50. |
 | `maxRounds` | `3` | Bounded round limit, 1..10. |
 | `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |

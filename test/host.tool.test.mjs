@@ -420,3 +420,24 @@ test('cwd resolution never touches an uninjected service property (Cordis strict
     await cleanup()
   }
 })
+
+
+test('securitySeatRequired:false seats an odd all-weight-1 council and reports it', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const settings = { ...defaultSettings(), securitySeatRequired: false }
+    const { ctx, calls } = makeCtx()
+    await apply(ctx, { home, settings })
+    const value = await ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3 },
+      { agent: fakeAgent(), signal: new AbortController().signal },
+    )
+    assert.equal(value.status !== undefined, true)
+    const roles = calls.map(call => parseLabel(call.label)?.role)
+    assert.ok(!roles.includes('security'), 'no security child may be activated when the seat is disabled')
+    assert.equal(roles.filter(role => role === 'reviewer').length >= 3, true)
+    assert.match(value.report, /security seat disabled, every seat weighs 1/u)
+  } finally {
+    await cleanup()
+  }
+})

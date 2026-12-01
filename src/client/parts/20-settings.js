@@ -94,7 +94,7 @@ const COUNCIL_SETTINGS_NUMBERS = [
 
 /** Top-level scalar keys compared for the save patch and dirty state. */
 const COUNCIL_SETTINGS_SCALARS = [
-  'minSeats', 'maxSeats', 'defaultSeats', 'securityWeight', 'maxRounds', 'concurrency',
+  'minSeats', 'maxSeats', 'defaultSeats', 'securityWeight', 'securitySeatRequired', 'maxRounds', 'concurrency',
   'noProgressRounds', 'childReasoningEffort',
   'defaultMode', 'codeReviewDefault', 'requireAuthorizedPaths',
 ]
@@ -108,6 +108,7 @@ const COUNCIL_SETTINGS_CLIENT_DEFAULTS = {
   maxSeats: 7,
   defaultSeats: 0,
   securityWeight: 2,
+  securitySeatRequired: true,
   maxRounds: 3,
   concurrency: 3,
   noProgressRounds: 1,
@@ -216,6 +217,7 @@ function councilSettingsNormalizeConfig(payload) {
     maxSeats: pickNumber('maxSeats'),
     defaultSeats: pickNumber('defaultSeats'),
     securityWeight: pickNumber('securityWeight'),
+    securitySeatRequired: pickBoolean('securitySeatRequired'),
     maxRounds: pickNumber('maxRounds'),
     concurrency: pickNumber('concurrency'),
     noProgressRounds: pickNumber('noProgressRounds'),
@@ -423,6 +425,7 @@ function councilSettingsValidate(draft, payload, baseline) {
     if (!inside || draft.defaultSeats % 2 === 0) fail('defaultSeats', 'Default seats must be 0 (auto) or an odd size inside the min/max range.')
   }
   if (!isInt(draft.securityWeight) || draft.securityWeight < 2 || draft.securityWeight > 3) fail('securityWeight', 'Security seat weight must be a whole number from 2 to 3.')
+  if (typeof draft.securitySeatRequired !== 'boolean') fail('securitySeatRequired', 'Security seat must be on or off.')
   if (!isInt(draft.maxRounds) || draft.maxRounds < 1 || draft.maxRounds > 10) fail('maxRounds', 'Maximum rounds must be a whole number from 1 to 10.')
   if (!isInt(draft.concurrency) || draft.concurrency < 1) fail('concurrency', 'Concurrency must be a whole number, 1 or more.')
   else if (isInt(draft.maxSeats) && draft.concurrency > draft.maxSeats) fail('concurrency', 'Concurrency cannot exceed the maximum seat count (' + String(draft.maxSeats) + ').')
@@ -922,7 +925,23 @@ function CouncilSettingsForm(props) {
     },
       h('div', { className: 'dshCouncilGrid' },
         COUNCIL_SETTINGS_NUMBERS.map(field => councilSettingsNumberField(draft, field, setField, errors[field.key], disabled))),
-      h('p', { className: 'dshCouncilNote' }, 'Exactly one security seat is always present and carries weight ' + String(draft.securityWeight) + '; every other seat weighs 1 (fixed by the product spec, not editable).'),
+      h('div', { className: 'dshCouncilCheckRow' },
+        h('input', {
+          type: 'checkbox',
+          id: 'dsh-council-security-seat',
+          checked: draft.securitySeatRequired,
+          disabled,
+          'aria-label': 'Require a security seat',
+          onChange: event => setField('securitySeatRequired', event.target.checked === true),
+        }),
+        h('div', null,
+          h('label', { className: 'dshCouncilCheckLabel', htmlFor: 'dsh-council-security-seat' }, 'Security seat'),
+          h('p', { className: 'dshCouncilHint' },
+            draft.securitySeatRequired
+              ? 'One dedicated security seat carries weight ' + String(draft.securityWeight) + '; every other seat weighs 1.'
+              : 'No security seat: every seat weighs 1. The seat count stays odd, so the 75% lock can never tie 50/50.'),
+        ),
+      ),
     ),
 
     h(Section, {

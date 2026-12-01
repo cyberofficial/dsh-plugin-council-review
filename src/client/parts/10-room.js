@@ -279,7 +279,14 @@ function TallyPanel({ tally, run }) {
       h('div', { className: 'dshCouncilTallyBarFill' + (approved ? '' : ' dshCouncilTallyBarFillRejected'), style: { width: pct + '%' } }),
       h('span', { className: 'dshCouncilTallyThreshold', style: { left: Math.round(threshold * 100) + '%' } }),
     ),
-    h(Hint, null, 'Regular seats weigh 1. The security seat weighs ' + String((run && run.council && run.council.seats || []).reduce((weight, seat) => seat && seat.kind === 'security' ? (seat.weight || 2) : weight, 2)) + '. Missing, failed or invalid votes add no approval weight but stay in the denominator.'),
+    h(Hint, null, (() => {
+      const seats = run && run.council && Array.isArray(run.council.seats) ? run.council.seats : []
+      const security = seats.find(seat => seat && seat.kind === 'security')
+      const rule = security
+        ? 'Regular seats weigh 1. The security seat weighs ' + String(security.weight || 2) + '. Missing, failed or invalid votes add no approval weight but stay in the denominator.'
+        : 'Security seat disabled for this run: every seat weighs 1, and the seat count stays odd so the lock cannot tie 50/50. Missing, failed or invalid votes add no approval weight but stay in the denominator.'
+      return rule
+    })()),
   )
 }
 

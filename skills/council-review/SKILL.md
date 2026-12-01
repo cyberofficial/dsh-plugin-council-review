@@ -39,8 +39,9 @@ user wants you to simply execute.
 - `mode`: `proposal` (plan/design/question), `code` (diff review), `qa` (tests and
   evidence), or `auto` (infers `code` when a diff is supplied).
 - `council_size` is optional: an odd number inside the configured range (default
-  ceiling 7, minimum 3). Leave it out to let the plugin choose. Exactly one
-  security seat is always seated and carries double weight.
+  ceiling 7, minimum 3). Leave it out to let the plugin choose. Normally one
+  security seat carries double weight; a deployment can disable it, and then every
+  seat weighs 1 while the seat count stays odd.
 - `diff`: include the supplied unified diff for code review. The default is a
   read-only review that returns a patch; file edits happen only when the user
   authorizes paths and asks for apply mode.
@@ -59,7 +60,9 @@ user wants you to simply execute.
    odd council inside the configured range (one mandatory security seat, weight 2;
    every other seat weight 1).
 2. Each seat reviews the same revision independently and returns structured
-   findings plus one verdict.
+   findings plus one verdict. If the deployment enables the security seat, that
+   seat carries double weight; if it is disabled, every seat weighs 1 and the odd
+   seat count keeps the lock from tying 50/50.
 3. Votes are tallied by the plugin: approval requires
    `approvedWeight * 4 > totalWeight * 3` over the full assigned weight. Exactly
    75% is not approval, and a failed or missing vote never lowers the denominator.

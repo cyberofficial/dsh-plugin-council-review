@@ -40,7 +40,7 @@ host before merging a patch. All fields are editable in Settings → Council Rev
   defaultSeats: 0,            // 0 = let the lead choose inside [minSeats, maxSeats]
   securityWeight: 2,          // weight of the one security seat; every other seat is 1.
                               // Editable range [2,3]: security may not be undercut below 2.
-  securitySeatRequired: true, // exactly one security seat, always
+  securitySeatRequired: true, // false = no security seat; all seats weight 1, size stays odd
   childReasoningEffort: 'inherit', // 'inherit' | off|low|medium|high|xhigh|max for every child
   maxRounds: 3,               // bounded round limit, 1..10
   concurrency: 3,             // max reviewer activations in flight, 1..maxSeats
@@ -130,8 +130,11 @@ export function planCouncil({ size, minSeats, maxSeats, securityWeight, areas })
 //   ],
 //   securitySeatId: 'seat-3',
 // }
-// Invariants: odd size, size >= minSeats, size <= maxSeats, exactly one security seat,
-// weights: exactly one seat with weight === securityWeight, all others 1.
+// `securitySeatRequired === false` seats resolvedSize regular seats (all weight 1)
+// and omits securitySeatId; totalWeight === size, which is odd.
+// Invariants: odd size, size >= minSeats, size <= maxSeats, exactly one security seat
+// (unless disabled), weights: exactly one seat with weight === securityWeight when
+// enabled, all others 1.
 // Throws RangeError with code-ish message on invalid size.
 
 export function validateVote(vote)  // -> { ok: true, verdict: 'approve'|'reject' } | { ok: false, reason }
