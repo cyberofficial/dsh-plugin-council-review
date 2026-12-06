@@ -230,7 +230,7 @@ by the harness. The module's plugin object is `{ name, inject: ['slots'], apply 
 
 | Part | Registers |
 | --- | --- |
-| `10-room.js` | `tool.call.toolview` keyed `council_review` (status pill, round, tally, **Open Council Room**); `conversation.session.header.utilities` with id `council-review-room-button` (button **Council Room**); the full-screen room layer (bench, the complete proposal/revision text with a collapse/expand toggle, seat grid, compiler + worker desks, round indicator, per-seat models/statuses, weighted tally with the security seat at weight 2); the narrow list view (`role="list"`, arrow keys, `<= 1100px`); and the read-only seat/desk history with a per-seat round switcher. |
+| `10-room.js` | `tool.call.toolview` keyed `council_review` (status pill, round, tally, **Open Council Room**); `conversation.session.header.utilities` with id `council-review-room-button` (button **Council Room**); the full-screen room layer (bench with the complete lead plan and a collapse/expand toggle, the complete proposal/revision text with the same toggle, seat grid, compiler + worker desks, round indicator, per-seat models/statuses, weighted tally with the security seat at weight 2); the narrow list view (`role="list"`, arrow keys, `<= 1100px`); and the read-only seat/desk history with a per-seat round switcher. |
 | `20-settings.js` | `settings.section` (id `council-review`, order 27, label `Council Review`) plus `settings.section.icon`; the full settings form. |
 
 The room layer is portaled to `document.body` and offsets its right edge by the

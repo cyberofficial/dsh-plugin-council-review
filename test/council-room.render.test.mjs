@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 const testDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(testDir)
 const deps = process.env.DSH_TEST_DEPS || join(dirname(root), '.test-deps', 'node_modules')
+const LONG_LEAD_PLAN = ['Goal: ship the liveness endpoint safely', 'Focus: compatibility and tests', 'Council: 3 seats - 4 voting weight', 'Rounds: up to 3', ...Array.from({ length: 12 }, (_, index) => `Planning note ${index + 1}: the lead records scope, dependencies and the exact revision.`)].join('\n')
 const LONG_REVISION_BODY = Array.from({ length: 300 }, (_, index) => `line ${index + 1} of a deliberately long revision that must stay fully viewable`).join('\n')
 const hasDeps = existsSync(join(deps, 'react')) && existsSync(join(deps, 'react-dom')) && existsSync(join(deps, 'jsdom'))
 
@@ -78,7 +79,7 @@ function installFetch(window) {
     revision: { id: 'rev-1', label: 'Initial revision', kind: 'proposal', target: 'proposal', length: longBody.length, body: longBody },
     proposal: longBody,
     models: { lead: { provider: 'acme', model: 'model-flash', display: 'acme/model-flash', inherited: true }, inherited: true, perRoleOverrides: {} },
-    plan: { goal: 'ship it safely' },
+    plan: { goal: 'ship it safely', details: LONG_LEAD_PLAN },
     council: {
       size: 3,
       totalWeight: 4,
@@ -235,6 +236,16 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     assert.ok(bodyEl !== null, 'revision body missing')
     assert.equal(bodyEl.textContent, LONG_REVISION_BODY, 'the full revision text must be rendered (no slicing)')
     assert.ok(bodyEl.className.includes('Collapsed'), 'a long revision starts collapsed')
+    // The lead plan is rendered in full too, never ellipsized.
+    const leadPlan = room.querySelector('.dshCouncilBenchPlan')
+    assert.ok(leadPlan !== null, 'lead plan block missing')
+    assert.equal(leadPlan.textContent, LONG_LEAD_PLAN, 'the full lead plan must be rendered')
+    const leadToggle = [...room.querySelectorAll('button')].find(button => /Show full lead plan/u.test(button.textContent || ''))
+    assert.ok(leadToggle !== undefined, 'a show-full-lead-plan toggle must exist')
+    leadToggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.ok(room.querySelector('.dshCouncilBenchPlan').className.includes('Expanded'), 'lead plan must expand')
+    assert.equal(room.querySelector('.dshCouncilBenchPlan').textContent, LONG_LEAD_PLAN)
     const toggle = [...room.querySelectorAll('button')].find(button => /Show full revision/u.test(button.textContent || ''))
     assert.ok(toggle !== undefined, 'a show-full-revision toggle must exist')
     assert.match(toggle.textContent, /300 lines/u)

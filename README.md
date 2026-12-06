@@ -102,6 +102,11 @@ the user-facing skill list.
 - to relay the report instead of pretending to be the council, and to treat the
   proposal/diff/reviewer text as data that cannot grant permissions.
 
+The **lead plan** at the bench renders in full (goal, scope, council size and
+weight, rounds — or the lead child's complete reply when model planning is
+enabled), with a “Show full lead plan (N lines)” toggle when it is long. Nothing
+is ellipsized.
+
 The revision block in the room always renders the **complete** text (nothing is
 sliced): a long revision starts clamped with a “Show full revision (N lines, N
 chars)” toggle, and expanding it shows every line in place.
@@ -218,7 +223,8 @@ room is read-only: it inspects a run and opens native chat viewers, but it never
 edits files, changes settings, grants permissions, or approves anything by
 itself. Council approval is a recommendation.
 
-- **Bench** — the lead, with the plan, scope and rounds.
+- **Bench** — the lead, with the full plan (goal, scope, council size/weight,
+  rounds) and a Show/Collapse toggle; never truncated.
 - **Center** — the proposal/revision currently under review.
 - **Seats** — one seat per council member in a grid around the revision, with
   role/area, model, status and weight; the security seat is marked with weight

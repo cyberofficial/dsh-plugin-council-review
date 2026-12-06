@@ -332,6 +332,8 @@ RunDetail (also the client poll payload):
   runId, title, status: 'planning'|'reviewing'|'compiling'|'revising'|'awaiting-vote'|
           'approved'|'changes-requested'|'round-limit'|'no-progress'|'blocked'|'cancelled',
   mode, round, maxRounds, revision: { id, label, kind, target, length },
+  directory,
+  plan: { councilSize, focus, goal, details, leadSession }, // details = complete lead plan text
   models: { lead: {…}, reviewer: {…}, security: {…}, compiler: {…}, worker: {…},
             inherited: boolean, perRoleOverrides: {...} },
   council: { size, totalWeight, threshold: 0.75,
