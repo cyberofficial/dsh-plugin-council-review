@@ -237,6 +237,7 @@ function seatTone(seat) {
 function phaseLabel(phase) {
   const labels = {
     planning: 'Lead planning', planned: 'Council seated', reviewing: 'Reviewing',
+    fallback: 'Model fallback', 'fallback-exhausted': 'Fallback exhausted',
     reviewing_started: 'Review started', tallied: 'Votes tallied', compiling: 'Compiler at work',
     compiled: 'Brief compiled', revising: 'Worker revising', revised: 'Revision submitted',
     approved: 'Approved', 'round-limit': 'Round limit', 'no-progress': 'No progress',
@@ -360,7 +361,15 @@ function SeatCard({ seat, run, selected, onOpen }) {
     + (seat.status === 'voted' ? ' dshCouncilSeatVoted' : '')
     + (seat.status === 'failed' ? ' dshCouncilSeatFailed' : '')
     + (seat.status === 'reviewing' ? ' dshCouncilSeatReviewing' : '')
-  const rounds = Array.isArray(seat.sessions) ? seat.sessions.length : 0
+  const sessions = Array.isArray(seat.sessions) ? seat.sessions : []
+  const rounds = sessions.length
+  // The route that actually served the latest attempt (a fallback may differ
+  // from the seat's primary model).
+  const served = sessions.length > 0 && sessions[sessions.length - 1] && sessions[sessions.length - 1].route
+  const servedLabel = served && typeof served === 'object'
+    ? String(served.provider || '') + '/' + String(served.model || '')
+    : ''
+  const switched = sessions.some(session => session && (session.stopReason === 'timeout' || session.stopReason === 'error'))
   return h('button', {
     type: 'button',
     className,
@@ -376,7 +385,11 @@ function SeatCard({ seat, run, selected, onOpen }) {
       h(Pill, { tone }, String(seat.status || 'idle')),
       h(Pill, { tone: isSecurity ? 'accent' : 'neutral' }, String(weight) + (weight === 1 ? ' vote' : ' votes')),
     ),
-    h('span', { className: 'dshCouncilSeatModel', title: model }, model),
+    h('span', { className: 'dshCouncilSeatModel', title: servedLabel !== '' ? servedLabel : model }, servedLabel !== '' ? servedLabel : model),
+    switched ? h('span', { className: 'dshCouncilSeatTop' },
+      h(Pill, { tone: 'warn' }, 'fallback'),
+      seat.failedReason ? h('span', { className: 'dshCouncilSeatMeta' }, String(seat.failedReason)) : null,
+    ) : null,
     h('span', { className: 'dshCouncilSeatMeta' },
       'Seat ' + String(seat.index) + ' · ' + String(rounds) + (rounds === 1 ? ' session' : ' sessions') + (isSecurity ? ' · security priority' : '')),
   )

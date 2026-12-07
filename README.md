@@ -227,8 +227,9 @@ itself. Council approval is a recommendation.
   rounds) and a Show/Collapse toggle; never truncated.
 - **Center** — the proposal/revision currently under review.
 - **Seats** — one seat per council member in a grid around the revision, with
-  role/area, model, status and weight; the security seat is marked with weight
-  `2` and its security priority.
+  role/area, the model that actually served it, status and weight; a seat that
+  switched models carries a `fallback` pill, and the security seat is marked with
+  weight `2` and its security priority.
 - **Compiler and worker desks** — what the compiler consolidated and what the
   worker changed this round.
 - **Weighted tally** — the last round's `approvedWeight` / `totalWeight` and
@@ -269,6 +270,7 @@ by default).
 | `defaultSeats` | `0` | Seats used when the tool omits `council_size`; `0` lets the lead choose an odd count inside `[minSeats, maxSeats]`. |
 | `securityWeight` | `2` | Weight of the single security seat (integer, 2 or 3); every other seat is 1. The 75% lock is fixed and not a setting. |
 | `securitySeatRequired` | `true` | When on, one dedicated security seat carries `securityWeight`. When off, no security seat is seated: every seat weighs 1 and the seat count stays odd, so the weighted lock cannot tie 50/50. |
+| `fallback` | off | Optional ordered model fallback for council children — see [Model fallback](#model-fallback). |
 | `maxRounds` | `3` | Bounded round limit, 1..10. |
 | `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
@@ -307,6 +309,35 @@ Available placeholders per role:
 | `security` | `seatId`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
 | `compiler` | `runId`, `mode`, `round`, `revisionId`, `seats`, `votes` |
 | `worker` | `runId`, `mode`, `round`, `revisionId`, `brief`, `outcome`, `acceptanceCriteria`, `authorizedPaths`, `codeReviewDefault`, `proposal`, `diff` |
+
+### Model fallback
+
+A child step can be retried on a different model/provider instead of failing the
+run. Off by default; configured in Settings → Council Review → **Model fallback**.
+
+- **Ordered routes, any number.** Add as many fallback routes as you want and move
+  them with ↑/↓. Each role uses the shared list unless you give it a per-role chain.
+- **Loop.** With looping on, the walk returns to the first route after the last one,
+  so 2 routes can serve 4+ attempts. It is always bounded by the switch budgets
+  (`maxSwitches` per step, `maxRunSwitches` per run) — never unbounded.
+- **Time limit.** With `timeLimitSeconds` set (e.g. 1800), a child that has not
+  answered within that time is **disposed** and the step moves to the next route.
+  `0` (default) disables the time-based switch; there is no other child timeout.
+- **Sticky routes.** A route that failed or timed out is not probed again in the
+  same run (`sticky: 'run'`); set `'step'` to retry the primary on every step.
+- **Eligibility.** Transport/provider failures (`RATE_LIMIT`, `SERVER`, `TIMEOUT`,
+  `TRANSPORT`, `EMPTY_RESPONSE`, `QUOTA`, `AUTH`, …) and child `error` stops fall
+  back. Cancellation, context-window and image-offload failures never do.
+- **No wasted request for a usable answer.** A child that ends `error` but already
+  returned a parseable verdict/brief is accepted as-is, exactly as before.
+- **Visible, never silent.** Every switch is recorded on the run
+  (`fallbacks[]`), in the timeline, in report §3b “Model fallbacks”, and as a
+  `fallback` pill on the seat card showing the route that actually served it.
+- **Validated up front.** Fallback routes go through the same catalog + session
+  route authorization as role models; an unusable route fails the run start with
+  the role, route and reason code, before any child starts.
+- Routes are tried in order only after the built-in per-route retry policy gives
+  up; the calling session's own model selection is never changed.
 
 ### Advanced
 

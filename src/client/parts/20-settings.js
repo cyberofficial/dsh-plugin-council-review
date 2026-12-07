@@ -36,6 +36,12 @@ css(`
 .dshCouncilInline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dshCouncilRouteRow{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.3fr) auto;gap:8px;align-items:center;padding:4px 0}
 .dshCouncilRouteName{font-size:12px;font-family:var(--ds-font-family-code,monospace);color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
+.dshCouncilFallbackRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:3px 0}
+.dshCouncilFallbackRow .dshCouncilRouteName{flex:1 1 190px}
+.dshCouncilSubhead{margin:10px 0 4px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dshCouncilRouteList{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:0}
+.dshCouncilRouteAdd{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0 10px}
+.dshCouncilSettingsRow{margin:0 0 4px}
 .dshCouncilSettingsActions{position:sticky;bottom:0;z-index:1;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;margin-top:4px;background:var(--dsw-alias-bg-layer-1);border-top:1px solid var(--dsw-alias-border-l2)}
 .dshCouncilSaveStatus{display:flex;align-items:center;min-height:18px;font-size:12px;color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary))}
 .dshCouncilSaveStatusError{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-label-primary))}
@@ -116,6 +122,18 @@ const COUNCIL_SETTINGS_CLIENT_DEFAULTS = {
   defaultMode: 'auto',
   codeReviewDefault: 'patch',
   requireAuthorizedPaths: true,
+  // Mirrors CONTRACTS §1: off unless the user configures it.
+  fallback: {
+    enabled: false,
+    routes: [],
+    perRole: { lead: null, reviewer: null, security: null, compiler: null, worker: null },
+    loop: false,
+    maxSwitches: 6,
+    maxRunSwitches: 60,
+    timeLimitSeconds: 0,
+    delayMs: 1500,
+    sticky: 'run',
+  },
 }
 
 /**
@@ -128,6 +146,47 @@ const COUNCIL_SETTINGS_FALLBACK_PLACEHOLDERS = {
   security: ['revision', 'round', 'seat', 'area', 'brief'],
   compiler: ['revision', 'round', 'seats', 'votes', 'findings'],
   worker: ['revision', 'round', 'brief', 'authorizedPaths', 'findings'],
+}
+
+/** Normalize one fallback route object (provider/model/optional effort). */
+function councilSettingsNormalizeFallbackRoute(value) {
+  if (councilSettingsIsObject(value) !== true) return null
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+  const model = typeof value.model === 'string' ? value.model.trim() : ''
+  if (provider === '' || model === '') return null
+  const effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+  return Object.assign({ provider, model }, effort === '' ? {} : { reasoningEffort: effort })
+}
+
+/** Normalize the CONTRACTS §1 `fallback` block for the form. */
+function councilSettingsNormalizeFallback(raw, defaults) {
+  const base = COUNCIL_SETTINGS_CLIENT_DEFAULTS.fallback
+  const source = councilSettingsIsObject(raw) ? raw : councilSettingsIsObject(defaults) ? defaults : {}
+  const pick = key => {
+    if (typeof source[key] === typeof base[key]) return source[key]
+    return base[key]
+  }
+  const routes = Array.isArray(source.routes)
+    ? source.routes.map(councilSettingsNormalizeFallbackRoute).filter(route => route !== null)
+    : []
+  const perRole = {}
+  COUNCIL_SETTINGS_ROLES.forEach(role => {
+    const chain = councilSettingsIsObject(source.perRole) ? source.perRole[role] : null
+    perRole[role] = Array.isArray(chain)
+      ? chain.map(councilSettingsNormalizeFallbackRoute).filter(route => route !== null)
+      : null
+  })
+  return {
+    enabled: pick('enabled'),
+    routes,
+    perRole,
+    loop: pick('loop'),
+    maxSwitches: pick('maxSwitches'),
+    maxRunSwitches: pick('maxRunSwitches'),
+    timeLimitSeconds: pick('timeLimitSeconds'),
+    delayMs: pick('delayMs'),
+    sticky: pick('sticky') === 'step' ? 'step' : 'run',
+  }
 }
 
 /** @returns {boolean} whether a value is a non-null, non-array object. */
@@ -228,6 +287,7 @@ function councilSettingsNormalizeConfig(payload) {
     roleModels,
     prompts,
     extraAllowedRoutes,
+    fallback: councilSettingsNormalizeFallback(raw.fallback, defaults.fallback),
   }
 }
 
@@ -471,6 +531,39 @@ function councilSettingsValidate(draft, payload, baseline) {
   })
   if (routeErrors.length > 0) fail('extraAllowedRoutes', routeErrors[0])
 
+  const fallback = councilSettingsIsObject(draft.fallback) ? draft.fallback : COUNCIL_SETTINGS_CLIENT_DEFAULTS.fallback
+  if (typeof fallback.enabled !== 'boolean' || typeof fallback.loop !== 'boolean') {
+    fail('fallback', 'Fallback must be on or off.')
+  } else if (fallback.enabled === true) {
+    const configured = Array.isArray(fallback.routes) && fallback.routes.length > 0
+      || Object.keys(fallback.perRole || {}).some(role => Array.isArray(fallback.perRole[role]) && fallback.perRole[role].length > 0)
+    if (!configured) fail('fallback', 'Fallback is on but no fallback route is configured. Add at least one route, or turn fallback off.')
+  }
+  const fallbackNumbers = [
+    ['maxSwitches', 1, 50, 'switches per step'],
+    ['maxRunSwitches', 1, 500, 'switches per run'],
+    ['timeLimitSeconds', 0, 86400, 'time limit in seconds'],
+    ['delayMs', 0, 60000, 'delay in milliseconds'],
+  ]
+  fallbackNumbers.forEach(entry => {
+    const [key, min, max, label] = entry
+    if (!isInt(fallback[key]) || fallback[key] < min || fallback[key] > max) {
+      fail('fallback', 'Fallback ' + label + ' must be a whole number from ' + String(min) + ' to ' + String(max) + '.')
+    }
+  })
+  const fallbackRoutes = Array.isArray(fallback.routes) ? fallback.routes : []
+  const seenFallback = {}
+  fallbackRoutes.forEach((route, index) => {
+    if (!councilSettingsIsObject(route) || typeof route.provider !== 'string' || route.provider === ''
+      || typeof route.model !== 'string' || route.model === '') {
+      fail('fallback', 'Fallback route ' + String(index + 1) + ' needs a provider and a model.')
+      return
+    }
+    const key = route.provider + '/' + route.model + '/' + (route.reasoningEffort || '')
+    if (seenFallback[key] === true) fail('fallback', 'Fallback route ' + String(index + 1) + ' duplicates another route.')
+    seenFallback[key] = true
+  })
+
   return { errors, warnings, errorCount: Object.keys(errors).length }
 }
 
@@ -483,6 +576,7 @@ function councilSettingsBuildPatch(draft, baseline) {
   if (councilSettingsJson(draft.roleModels) !== councilSettingsJson(baseline.roleModels)) patch.roleModels = draft.roleModels
   if (councilSettingsJson(draft.prompts) !== councilSettingsJson(baseline.prompts)) patch.prompts = draft.prompts
   if (councilSettingsJson(draft.extraAllowedRoutes) !== councilSettingsJson(baseline.extraAllowedRoutes)) patch.extraAllowedRoutes = draft.extraAllowedRoutes
+  if (councilSettingsJson(draft.fallback) !== councilSettingsJson(baseline.fallback)) patch.fallback = draft.fallback
   return patch
 }
 
@@ -713,6 +807,142 @@ function councilSettingsPromptEditor(props) {
     )
   })
   return h('div', null, cards)
+}
+
+/**
+ * Model fallback editor (CONTRACTS §1 `fallback`): ordered routes, optional
+ * looping, time-based switching, budgets and sticky routing.
+ */
+function CouncilSettingsFallbackEditor(props) {
+  const fallback = props.fallback
+  const disabled = props.disabled === true
+  const catalog = councilSettingsCatalogEntries(props.payload)
+  const [provider, setProvider] = React.useState('')
+  const [model, setModel] = React.useState('')
+  const [effort, setEffort] = React.useState('')
+  const [notice, setNotice] = React.useState('')
+  const models = councilSettingsModelsFor(catalog, provider)
+  const currentModel = models.find(item => item.model === model)
+  const efforts = currentModel !== undefined && Array.isArray(currentModel.reasoningEfforts)
+    ? currentModel.reasoningEfforts
+    : []
+  const update = patch => props.onChange(Object.assign({}, fallback, patch))
+  const routes = Array.isArray(fallback.routes) ? fallback.routes : []
+  const providerOptions = [councilSettingsOption('', 'Select a provider…', false)]
+  catalog.forEach(entry => providerOptions.push(councilSettingsOption(entry.provider, entry.name !== '' && entry.name !== entry.provider ? entry.provider + ' — ' + entry.name : entry.provider, false)))
+  const modelOptions = [councilSettingsOption('', 'Select a model…', false)]
+  models.forEach(item => modelOptions.push(councilSettingsOption(item.model, item.name !== '' && item.name !== item.model ? item.model + ' — ' + item.name : item.model, false)))
+  const effortOptions = [councilSettingsOption('', 'Route default effort', false)]
+  efforts.forEach(id => effortOptions.push(councilSettingsOption(id, String(id), false)))
+  const add = () => {
+    if (provider === '' || model === '') {
+      setNotice('Choose a provider and a model first.')
+      return
+    }
+    const key = provider + '/' + model + '/' + effort
+    if (routes.some(route => route.provider + '/' + route.model + '/' + (route.reasoningEffort || '') === key)) {
+      setNotice('That route is already in the fallback order.')
+      return
+    }
+    setNotice('')
+    update({ routes: routes.concat([Object.assign({ provider, model }, effort === '' ? {} : { reasoningEffort: effort })]) })
+    setProvider('')
+    setModel('')
+    setEffort('')
+  }
+  const move = (index, delta) => {
+    const next = routes.slice()
+    const target = index + delta
+    if (target < 0 || target >= next.length) return
+    const moved = next.splice(index, 1)[0]
+    next.splice(target, 0, moved)
+    update({ routes: next })
+  }
+  const remove = index => update({ routes: routes.filter((route, position) => position !== index) })
+  const numberField = (key, label, min, max, hint) => h('div', { className: 'dshCouncilSettingsRow' },
+    h('label', { className: 'dshCouncilSettingsLabel' }, label),
+    h(NumberInput, {
+      value: fallback[key],
+      min,
+      max,
+      disabled,
+      'aria-label': label,
+      onChange: value => update({ [key]: value }),
+    }),
+    h('p', { className: 'dshCouncilHint' }, hint))
+  return h('div', null,
+    h('div', { className: 'dshCouncilCheckRow' },
+      h('input', {
+        type: 'checkbox',
+        id: 'dsh-council-fallback-enabled',
+        checked: fallback.enabled === true,
+        disabled,
+        'aria-label': 'Enable model fallback',
+        onChange: event => update({ enabled: event.target.checked === true }),
+      }),
+      h('div', null,
+        h('label', { className: 'dshCouncilCheckLabel', htmlFor: 'dsh-council-fallback-enabled' }, 'Enable fallback routes'),
+        h('p', { className: 'dshCouncilHint' }, 'When a child step fails or stalls, retry it on the next route in this order. Off by default; each retry is another billed request.'))),
+    fallback.enabled !== true ? null : h('div', null,
+      h('h4', { className: 'dshCouncilSubhead' }, 'Route order'),
+      routes.length === 0
+        ? h('p', { className: 'dshCouncilHint' }, 'No fallback routes yet. Add the models to try, in order.')
+        : h('ol', { className: 'dshCouncilRouteList' }, routes.map((route, index) => h('li', { className: 'dshCouncilFallbackRow', key: route.provider + '/' + route.model + '/' + String(index) },
+          h('span', { className: 'dshCouncilRouteName' }, route.provider + '/' + route.model + (route.reasoningEffort ? ' (' + route.reasoningEffort + ')' : '')),
+          h('span', { className: 'dshCouncilHint' }, index === 0 ? 'First fallback' : 'Fallback ' + String(index + 1)),
+          h(Button, { variant: 'ghost', disabled: disabled === true || index === 0, 'aria-label': 'Move fallback route up', onClick: () => move(index, -1), children: '↑' }),
+          h(Button, { variant: 'ghost', disabled: disabled === true || index === routes.length - 1, 'aria-label': 'Move fallback route down', onClick: () => move(index, 1), children: '↓' }),
+          h(Button, { variant: 'ghost', disabled, 'aria-label': 'Remove fallback route ' + route.provider + '/' + route.model, onClick: () => remove(index), children: 'Remove' })))),
+      h('div', { className: 'dshCouncilRouteAdd' },
+        h(Select, {
+          value: provider,
+          disabled,
+          'aria-label': 'Fallback route provider',
+          onChange: value => { setProvider(value); setModel(''); setEffort('') },
+        }, providerOptions),
+        h(Select, {
+          value: model,
+          disabled: disabled === true || provider === '',
+          'aria-label': 'Fallback route model',
+          onChange: value => { setModel(value); setEffort('') },
+        }, modelOptions),
+        efforts.length === 0 ? null : h(Select, {
+          value: effort,
+          disabled,
+          'aria-label': 'Fallback route reasoning effort',
+          onChange: setEffort,
+        }, effortOptions),
+        h(Button, { variant: 'secondary', disabled, onClick: add, children: 'Add fallback route' })),
+      notice === '' ? null : h('p', { className: 'dshCouncilFieldWarn' }, notice),
+      h('div', { className: 'dshCouncilCheckRow' },
+        h('input', {
+          type: 'checkbox',
+          id: 'dsh-council-fallback-loop',
+          checked: fallback.loop === true,
+          disabled,
+          'aria-label': 'Loop the fallback order',
+          onChange: event => update({ loop: event.target.checked === true }),
+        }),
+        h('div', null,
+          h('label', { className: 'dshCouncilCheckLabel', htmlFor: 'dsh-council-fallback-loop' }, 'Loop the order'),
+          h('p', { className: 'dshCouncilHint' }, 'After the last route, start over at the first. Bounded by the switch budgets below, so it can never run unbounded.'))),
+      numberField('maxSwitches', 'Switches per step', 1, 50, 'How many times one child step may switch routes (default 6).'),
+      numberField('maxRunSwitches', 'Switches per run', 1, 500, 'Whole-run switch budget (default 60).'),
+      numberField('timeLimitSeconds', 'Time limit per attempt (s, 0 = off)', 0, 86400, 'A child that has not answered within this many seconds is disposed and the step moves to the next route. 0 disables the time-based switch; the plugin has no other child timeout.'),
+      numberField('delayMs', 'Delay before switching (ms)', 0, 60000, 'Pause before starting the next route (default 1500).'),
+      h('div', { className: 'dshCouncilSettingsRow' },
+        h('label', { className: 'dshCouncilSettingsLabel' }, 'Failed route handling'),
+        h(Select, {
+          value: fallback.sticky,
+          disabled,
+          'aria-label': 'Failed route handling',
+          onChange: value => update({ sticky: value }),
+        },
+          councilSettingsOption('run', 'Skip for the rest of the run', false),
+          councilSettingsOption('step', 'Retry the primary on every step', false)),
+        h('p', { className: 'dshCouncilHint' }, 'A route that failed or timed out is normally not probed again in the same run.'))),
+    props.error !== undefined ? h('p', { className: 'dshCouncilFieldWarn' }, props.error) : null,
+  )
 }
 
 /** Extra allowed routes editor (CONTRACTS §1 `extraAllowedRoutes`). */
@@ -1005,6 +1235,20 @@ function CouncilSettingsForm(props) {
       description: 'Each role starts from the shipped prompt. Edit a box to save an override; Reset to default removes it. Placeholder names are host-provided when available.',
     },
       councilSettingsPromptEditor({ draft, payload, disabled, setPrompt, resetPrompt }),
+    ),
+
+    h(Section, {
+      key: 'fallback',
+      title: 'Model fallback',
+      description: 'Optional recovery when a child\'s provider fails or stalls: retry that step on another model/provider, in your order, inside the same run. Off by default.',
+    },
+      CouncilSettingsFallbackEditor({
+        payload,
+        fallback: draft.fallback,
+        disabled,
+        error: errors.fallback,
+        onChange: fallback => update(current => Object.assign({}, current, { fallback })),
+      }),
     ),
 
     h(Section, {

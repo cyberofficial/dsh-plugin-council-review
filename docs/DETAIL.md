@@ -49,6 +49,12 @@ served bundle is stale.
 
 ## Entry points
 
+- **Model fallback.** Optional and off by default. When enabled, a child step
+  walks the role's ordered fallback chain; a failed or time-limited attempt is
+  disposed and retried on the next route as a fresh activation. The run records
+  `fallbacks[]`, the report renders §3b, and the room marks the seat with the
+  route that actually served it. In-turn switching is impossible (CONTRACTS §5b),
+  which is why every attempt is a new activation.
 - **Role protocol skills.** The plugin also registers `council-review-seat`,
   `council-review-compiler` and `council-review-worker` (model-invocable only).
   Every child task message begins with an instruction to load its role skill; the

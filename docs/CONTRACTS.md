@@ -42,6 +42,22 @@ host before merging a patch. All fields are editable in Settings → Council Rev
                               // Editable range [2,3]: security may not be undercut below 2.
   securitySeatRequired: true, // false = no security seat; all seats weight 1, size stays odd
   childReasoningEffort: 'inherit', // 'inherit' | off|low|medium|high|xhigh|max for every child
+  // Optional ordered/loopable model fallback (off by default). Routes are
+  // validated against catalog + allowedRoutes at run start; perRole overrides
+  // the shared list for one role.
+  fallback: {
+    enabled: false,
+    routes: [{ provider, model, reasoningEffort? }],   // any length, in user order
+    perRole: { lead: null, reviewer: null, security: null, compiler: null, worker: null },
+    loop: false,              // wrap to route 0 after the last route
+    maxSwitches: 6,           // per step
+    maxRunSwitches: 60,       // whole run
+    timeLimitSeconds: 0,      // 0 = off; an attempt past this is disposed and the step moves on
+    delayMs: 1500,            // pause before the next route (cancellable)
+    sticky: 'run',            // 'run' = don't probe a failed route again | 'step' = retry primary each step
+    eligibleStopReasons: ['error'],
+    eligibleCodes: ['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', ...],
+  }
   maxRounds: 3,               // bounded round limit, 1..10
   concurrency: 3,             // max reviewer activations in flight, 1..maxSeats
   noProgressRounds: 1,        // stop after this many rounds without revision progress
@@ -217,6 +233,26 @@ export function buildChangeSummary({ workerOutput })
 export function collectUnresolvedFindings({ rounds })
 ```
 
+## 5b. Fallback and model switching
+
+**Spike result (verified 0.7.0): an in-turn model switch is impossible.** The agent
+loop captures the step selection once (`agent-loop/src/agent.ts:294`) and every
+retry of that step reuses it; `prepareRequest` rejects a mid-step route change
+(`:641-646`). `agent/request-error` can therefore not change the route of the
+retried request. Fallback is implemented only as a plugin-owned **fresh
+activation** with explicit `agentOptions` for the next route, which also keeps the
+calling session's selection untouched.
+
+Invariants:
+- a fallback attempt is always a new child activation; the failed/timed-out one is
+  disposed first;
+- a time-limited attempt is disposed through the activation handle
+  (`AgentHandle.dispose()` stops/drains the child);
+- attempt order is the user's order, then wraps only when `loop` is true, and is
+  bounded by `maxSwitches` (per step) and `maxRunSwitches` (per run);
+- cancellation ends the run and a pending switch is never recorded;
+- the calling session's model selection is never modified.
+
 ## 6. `lib/host/*` + `lib/index.js` (host wiring)
 
 Entry: `export const inject = ['tools', 'skills', 'subagents', 'llm', 'sessionProjections', 'connection']`
@@ -332,6 +368,11 @@ RunDetail (also the client poll payload):
   runId, title, status: 'planning'|'reviewing'|'compiling'|'revising'|'awaiting-vote'|
           'approved'|'changes-requested'|'round-limit'|'no-progress'|'blocked'|'cancelled',
   mode, round, maxRounds, revision: { id, label, kind, target, length },
+  fallbacks: [{ at, round, role, seatId?, attempt, reason: 'error'|'timeout',
+                stopReason?, code?, from: { provider, model }, to: { provider, model } }],
+  fallbackBudget: { used, limit },
+  fallbackRoutes: { lead: [...], reviewer: [...], security: [...], compiler: [...], worker: [...] } | undefined,
+  fallback: { loop, timeLimitSeconds, maxSwitches, maxRunSwitches, delayMs, sticky } | { enabled: false },
   directory,
   plan: { councilSize, focus, goal, details, leadSession }, // details = complete lead plan text
   models: { lead: {…}, reviewer: {…}, security: {…}, compiler: {…}, worker: {…},
@@ -340,7 +381,7 @@ RunDetail (also the client poll payload):
              seats: [{ seatId, index, role, area, weight, kind, brief }] },
   seats: [{ seatId, index, role, area, weight, kind, status, model,
              sessions: [{ round, revisionId, childSessionId, parentSessionId, mode, startedAt,
-                          endedAt, available }] }],
+                          endedAt, available, route?, stopReason? }] }],
   voteRounds: [{ round, revisionId, startedAt, endedAt, tally: <tallyVotes result>,
                  votes: [{ seatId, verdict, summary, findingsCount, stoppedAt }],
                  decision: 'approved'|'revise' }],
@@ -357,6 +398,11 @@ activation's session id, `mode` is the SUBAGENT CHAT address mode for a session-
 The client opens these with the native subagent chat resource.
 
 ## 8. Run state invariants (host)
+
+Fallback invariants: a switch is recorded only after its delay completed and the
+next activation actually started; `fallbacks` order equals the order the attempts
+were made; a run with `fallback.enabled: false` produces no fallback entries and
+no extra activations.
 
 - Votes are keyed by `(seatId, revisionId)`. A second vote for the same pair is a duplicate and
   is recorded as ignored, never counted. A vote for a previous revision is stale and ignored.

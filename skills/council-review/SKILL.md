@@ -45,6 +45,11 @@ user wants you to simply execute.
 - `diff`: include the supplied unified diff for code review. The default is a
   read-only review that returns a patch; file edits happen only when the user
   authorizes paths and asks for apply mode.
+
+- Model fallback, when the user enabled it in Settings, is handled by the plugin:
+  a child may be retried on a different model/provider or after a time limit. Do
+  not claim a single model produced the whole run, and relay the report's
+  “Model fallbacks” section instead of describing retries as your own doing.
 - `directory`: **always pass the absolute path of the repository/folder the
   review is about** when you know it (from the user, the workspace, or the files
   they reference). Every seat then starts in that folder instead of guessing a

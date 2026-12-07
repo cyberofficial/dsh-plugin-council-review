@@ -92,7 +92,14 @@ function installFetch(window) {
       ],
     },
     seats: [
-      { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted', model: { display: 'acme/model-flash', inherited: true }, sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-1', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true }] },
+      {
+        seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted',
+        model: { display: 'acme/model-flash', inherited: true },
+        sessions: [
+          { round: 1, revisionId: 'rev-1', childSessionId: 'child-1', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true, route: { provider: 'acme', model: 'model-flash' }, stopReason: 'error' },
+          { round: 1, revisionId: 'rev-1', childSessionId: 'child-1b', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true, route: { provider: 'acme', model: 'model-pro' }, stopReason: 'completed' },
+        ],
+      },
       { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'failed', model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
       { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'voted', model: { display: 'acme/model-flash', inherited: true }, sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-3', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true }] },
     ],
@@ -126,7 +133,15 @@ function installFetch(window) {
     report: '# Council report\n\nchanges requested at exactly 75%',
   }
   const config = {
-    config: { minSeats: 3, maxSeats: 7, defaultSeats: 0, securityWeight: 2, securitySeatRequired: true, maxRounds: 3, concurrency: 3, noProgressRounds: 1, defaultMode: 'auto', codeReviewDefault: 'patch', requireAuthorizedPaths: true, roleModels: {}, prompts: {}, extraAllowedRoutes: [] },
+    config: {
+      minSeats: 3, maxSeats: 7, defaultSeats: 0, securityWeight: 2, securitySeatRequired: true,
+      maxRounds: 3, concurrency: 3, noProgressRounds: 1, defaultMode: 'auto', codeReviewDefault: 'patch',
+      requireAuthorizedPaths: true, roleModels: {}, prompts: {}, extraAllowedRoutes: [],
+      fallback: {
+        enabled: true, routes: [], perRole: { lead: null, reviewer: null, security: null, compiler: null, worker: null },
+        loop: false, maxSwitches: 6, maxRunSwitches: 60, timeLimitSeconds: 0, delayMs: 1500, sticky: 'run',
+      },
+    },
     defaults: { minSeats: 3, maxSeats: 7, maxRounds: 3 },
     catalog: [{ provider: 'acme', name: 'Command Code', models: [{ model: 'model-flash', name: 'Flash', reasoningEfforts: ['off', 'max'] }] }],
     allowedRoutes: null,
@@ -264,6 +279,10 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     assert.match(roomText, /Not approved/u)
     assert.doesNotMatch(roomText, /^Approved$/mu, 'exactly 75% must not render as approved')
     assert.equal(room.querySelectorAll('.dshCouncilSeat').length, 3, 'one seat card per council seat')
+    // 2b. A seat that switched route shows the served model and a fallback badge.
+    const seatOne = room.querySelector('.dshCouncilSeat')
+    assert.match(seatOne.textContent, /acme\/model-pro/u, 'the seat must show the route that actually served it')
+    assert.match(seatOne.textContent, /fallback/u, 'a switched seat must be marked as a fallback')
     // 3. The report and per-round votes are present.
     assert.match(roomText, /Changes requested/u)
     header.root.unmount()
@@ -290,6 +309,25 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     const settingsText = settings.container.textContent
     assert.match(settingsText, /Council Review/u)
     assert.match(settingsText, /Maximum rounds|Max rounds/u)
+    assert.match(settingsText, /Model fallback/u, 'the fallback settings section must render')
+    assert.match(settingsText, /Enable fallback routes/u)
+    // Regression: the fallback selects must render real <option> children (an
+    // empty select is unusable, and this shipped once because the options were
+    // passed as a prop instead of as children).
+    const providerSelect = settings.container.querySelector('[aria-label="Fallback route provider"]')
+    assert.ok(providerSelect !== null, 'fallback provider select missing')
+    assert.ok(providerSelect.querySelectorAll('option').length >= 2,
+      'fallback provider select must have catalog options, not an empty list')
+    providerSelect.value = 'acme'
+    providerSelect.dispatchEvent(new window.Event('change', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const modelSelect = settings.container.querySelector('[aria-label="Fallback route model"]')
+    assert.ok(modelSelect !== null, 'fallback model select missing')
+    assert.ok(modelSelect.querySelectorAll('option').length >= 2,
+      'fallback model select must populate after a provider is chosen')
+    const stickySelect = settings.container.querySelector('[aria-label="Failed route handling"]')
+    assert.ok(stickySelect !== null && stickySelect.querySelectorAll('option').length === 2,
+      'the failed-route select must render its two choices')
     assert.ok(settings.container.querySelectorAll('input, select, textarea').length >= 10, 'settings section must render editable controls')
     settings.root.unmount()
 
