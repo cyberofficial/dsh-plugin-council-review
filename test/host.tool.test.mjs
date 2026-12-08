@@ -166,7 +166,7 @@ test('execute returns the contract result keys and completes a one-round approva
       { proposal: 'add rate limiting', outcome: 'no brute force', acceptance_criteria: ['429 on abuse'] },
       { agent: fakeAgent(), signal },
     )
-    assert.deepEqual(Object.keys(value).sort(), ['report', 'rounds', 'runId', 'status', 'summary'].sort())
+    assert.deepEqual(Object.keys(value).sort(), ['background', 'report', 'rounds', 'runId', 'status', 'summary'].sort())
     assert.equal(value.status, 'approved')
     assert.equal(value.rounds, 1)
     assert.equal(typeof value.report, 'string')

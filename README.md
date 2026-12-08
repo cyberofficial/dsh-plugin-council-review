@@ -271,6 +271,7 @@ by default).
 | `securityWeight` | `2` | Weight of the single security seat (integer, 2 or 3); every other seat is 1. The 75% lock is fixed and not a setting. |
 | `securitySeatRequired` | `true` | When on, one dedicated security seat carries `securityWeight`. When off, no security seat is seated: every seat weighs 1 and the seat count stays odd, so the weighted lock cannot tie 50/50. |
 | `fallback` | off | Optional ordered model fallback for council children — see [Model fallback](#model-fallback). |
+| `background` | foreground, cap 64 | Background councils: the tool returns immediately and the report arrives as a chat message; see [Background councils](#background-councils). |
 | `maxRounds` | `3` | Bounded round limit, 1..10. |
 | `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
@@ -309,6 +310,33 @@ Available placeholders per role:
 | `security` | `seatId`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
 | `compiler` | `runId`, `mode`, `round`, `revisionId`, `seats`, `votes` |
 | `worker` | `runId`, `mode`, `round`, `revisionId`, `brief`, `outcome`, `acceptanceCriteria`, `authorizedPaths`, `codeReviewDefault`, `proposal`, `diff` |
+
+### Background councils
+
+Call `council_review` with **`background: true`** (or set the default mode in
+Settings → Council Review → **Background councils**) and the tool returns
+immediately with the run id — the chat stays fully usable while the council works.
+When the run ends, a completion message (`<council_review_complete>`) is delivered
+to this chat with the status, summary and a capped report excerpt, so the main model
+can read and process it in its next turn. The full report stays in the run record
+and the Council Room.
+
+- **Multiple councils per chat.** Every run has its own id; start as many as you
+  want and watch them all in the Council Room list (each row shows a `background`
+  pill, live status, and Cancel).
+- **Cap.** `maxConcurrent` (default **64**, range **0–255**, per chat) is enforced at
+  call start: at the cap the call is rejected and names the active run ids.
+  **`0` disables the `council_review` tool entirely.** The room header shows
+  `N/M active`.
+- **Lifetime.** A background run is owned by its own controller, not the tool
+  call's signal: ending the turn does not cancel it. Cancel it from the room
+  (`POST /cancel`), or all at once on plugin unload.
+- **Across restarts.** Runs persist per session; a run interrupted by a harness
+  restart is finalized as `cancelled`, and a finished run whose completion message
+  was never delivered is re-delivered when the calling chat is live again.
+- **Notification off?** `notifyOnComplete: false` keeps background runs but skips
+  the chat message; the report is still in the room. `completionMessageMaxChars`
+  caps the delivered message (default 20000).
 
 ### Model fallback
 

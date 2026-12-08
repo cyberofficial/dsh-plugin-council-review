@@ -609,6 +609,13 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
   // so finished runs from other tabs show up too).
   const runs = usePolling(() => fetchRuns(sessionId || null), { ms: 1500, enabled: true, deps: [sessionId] })
   const runList = runs.status === 'ready' && runs.value ? runs.value : []
+  const configPoll = usePolling(() => api('/config'), { ms: 15000, enabled: true, deps: [] })
+  const maxConcurrent = configPoll.status === 'ready' && configPoll.value !== null && Number.isInteger(configPoll.value.maxConcurrentCouncils)
+    ? configPoll.value.maxConcurrentCouncils
+    : null
+  // Live-council telemetry for the header: background runs count toward the cap,
+  // and any non-terminal run counts as active.
+  const activeCouncils = runList.filter(row => row && row.status !== undefined && !isTerminal(row.status)).length
   const effectiveRunId = selectedRunId || (runList.length > 0 ? runList[0].runId : null)
 
   const [terminal, setTerminal] = React.useState(false)
@@ -714,7 +721,12 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
           run ? h(Pill, { tone: statusTone(run.status) }, statusLabel(run.status)) : null,
           run && Number.isInteger(run.round) ? h(Pill, null, 'Round ' + String(run.round) + '/' + String(run.maxRounds || 0)) : null,
           live ? h(Pill, { tone: 'accent' }, 'Live') : null,
+          run && run.background === true ? h(Pill, { tone: 'warn' }, 'background') : null,
           run && run.mode ? h(Pill, null, String(run.mode) + ' review') : null,
+          activeCouncils !== null && maxConcurrent !== null
+            ? h(Pill, { tone: 'neutral', title: 'Active councils in this chat / configured maximum' },
+              String(activeCouncils) + '/' + String(maxConcurrent) + ' active')
+            : null,
         ),
         h('div', { className: 'dshCouncilRoomActions' },
           h('span', { className: 'dshCouncilAnnounce', ...ARIA_LIVE }, announcement),
@@ -885,6 +897,11 @@ function CouncilReviewRow({ phase, block, sessionId, openRoomForSession }) {
   const status = phase === 'result'
     ? (block && block.isError ? 'blocked' : 'done')
     : 'running'
+  // A background call returns while the run is still going: read the flag from
+  // the call args when present and show a background pill instead of "in council".
+  const argsBackground = block && block.args && typeof block.args.background === 'boolean' ? block.args.background : null
+  const resultBackground = phase === 'result' && block && block.value && typeof block.value === 'object' && block.value.background === true
+  const isBackground = argsBackground === true || resultBackground === true
   const [summary, setSummary] = React.useState(null)
   React.useEffect(() => {
     let live = true
@@ -897,7 +914,9 @@ function CouncilReviewRow({ phase, block, sessionId, openRoomForSession }) {
   return h('div', { className: 'dshCouncilToolRow' },
     Icon({ name: 'gavel', size: 15 }),
     h('span', { className: 'dshCouncilToolSummary', title: proposal }, proposal.slice(0, 90) || 'Council review'),
-    h(Pill, { tone: status === 'blocked' ? 'danger' : status === 'done' ? 'success' : 'accent' }, status === 'done' ? 'finished' : status === 'blocked' ? 'failed' : 'in council'),
+    h(Pill, { tone: status === 'blocked' ? 'danger' : status === 'done' ? 'success' : 'accent' },
+      status === 'done' ? (isBackground ? 'finished (background)' : 'finished') : status === 'blocked' ? 'failed' : (isBackground ? 'background' : 'in council')),
+    isBackground ? h(Pill, { tone: 'warn' }, 'bg') : null,
     summary
       ? h('span', { className: 'dshCouncilToolMeta' },
         statusLabel(summary.status) + ' · round ' + String(summary.round) + '/' + String(summary.maxRounds)

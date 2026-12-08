@@ -45,6 +45,12 @@ host before merging a patch. All fields are editable in Settings → Council Rev
   // Optional ordered/loopable model fallback (off by default). Routes are
   // validated against catalog + allowedRoutes at run start; perRole overrides
   // the shared list for one role.
+  background: {
+    defaultMode: 'foreground',   // 'foreground' | 'background'
+    maxConcurrent: 64,           // 0..255 per chat; 0 disables the tool
+    notifyOnComplete: true,      // deliver <council_review_complete> to the calling chat
+    completionMessageMaxChars: 20000,
+  }
   fallback: {
     enabled: false,
     routes: [{ provider, model, reasoningEffort? }],   // any length, in user order
@@ -253,6 +259,24 @@ Invariants:
 - cancellation ends the run and a pending switch is never recorded;
 - the calling session's model selection is never modified.
 
+## 5c. Background runs and completion delivery
+
+With `background: true` (or `background.defaultMode: 'background'`), `execute()`
+returns `{ runId, status: 'running', background: true, … }` as soon as the run is
+registered. The run's lifetime is owned by a private AbortController in
+`active-runs` — the tool call's `exec.signal` is NOT forwarded in background mode,
+so ending the turn never cancels the run. Only `/cancel`, plugin unload, or harness
+shutdown abort it.
+
+On a terminal status, `deliverCompletion` (lib/host/background.js) resolves the
+calling agent via `ctx.agents.get(run.sessionId)` and calls `agent.followup(...)`
+with a `<council_review_complete>` message (status, summary, report excerpt capped
+at `completionMessageMaxChars`). Delivery is exactly-once (`run.completionDelivered`);
+if the agent is not live it stays undelivered and `finalizeInterruptedRuns` retries
+it on the next startup. Admission: `checkAdmission` rejects when the session already
+has `maxConcurrent` live runs (naming them) and rejects every call when
+`maxConcurrent === 0` (tool disabled).
+
 ## 6. `lib/host/*` + `lib/index.js` (host wiring)
 
 Entry: `export const inject = ['tools', 'skills', 'subagents', 'llm', 'sessionProjections', 'connection']`
@@ -389,6 +413,7 @@ RunDetail (also the client poll payload):
   worker: { status, sessions: [...], changeSummary, patch, stoppedAt },
   timeline: [{ seq, at, phase, message, round, seatId? }],
   report, startedAt, finishedAt, cancelledReason,
+  background: boolean, completionDelivered: boolean,
 }
 ```
 Seat session addresses: `parentSessionId` is the calling session, `childSessionId` is the

@@ -134,6 +134,12 @@ const COUNCIL_SETTINGS_CLIENT_DEFAULTS = {
     delayMs: 1500,
     sticky: 'run',
   },
+  background: {
+    defaultMode: 'foreground',
+    maxConcurrent: 64,
+    notifyOnComplete: true,
+    completionMessageMaxChars: 20000,
+  },
 }
 
 /**
@@ -156,6 +162,18 @@ function councilSettingsNormalizeFallbackRoute(value) {
   if (provider === '' || model === '') return null
   const effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
   return Object.assign({ provider, model }, effort === '' ? {} : { reasoningEffort: effort })
+}
+
+/** Normalize the CONTRACTS §1 `background` block for the form. */
+function councilSettingsNormalizeBackground(raw, defaults) {
+  const base = COUNCIL_SETTINGS_CLIENT_DEFAULTS.background
+  const source = councilSettingsIsObject(raw) ? raw : councilSettingsIsObject(defaults) ? defaults : {}
+  return {
+    defaultMode: source.defaultMode === 'background' || source.defaultMode === 'foreground' ? source.defaultMode : base.defaultMode,
+    maxConcurrent: Number.isInteger(source.maxConcurrent) && source.maxConcurrent >= 0 && source.maxConcurrent <= 255 ? source.maxConcurrent : base.maxConcurrent,
+    notifyOnComplete: typeof source.notifyOnComplete === 'boolean' ? source.notifyOnComplete : base.notifyOnComplete,
+    completionMessageMaxChars: Number.isInteger(source.completionMessageMaxChars) ? source.completionMessageMaxChars : base.completionMessageMaxChars,
+  }
 }
 
 /** Normalize the CONTRACTS §1 `fallback` block for the form. */
@@ -288,6 +306,7 @@ function councilSettingsNormalizeConfig(payload) {
     prompts,
     extraAllowedRoutes,
     fallback: councilSettingsNormalizeFallback(raw.fallback, defaults.fallback),
+    background: councilSettingsNormalizeBackground(raw.background, defaults.background),
   }
 }
 
@@ -564,6 +583,20 @@ function councilSettingsValidate(draft, payload, baseline) {
     seenFallback[key] = true
   })
 
+  const background = councilSettingsIsObject(draft.background) ? draft.background : COUNCIL_SETTINGS_CLIENT_DEFAULTS.background
+  if (background.defaultMode !== 'foreground' && background.defaultMode !== 'background') {
+    fail('background', 'Default mode must be foreground or background.')
+  }
+  if (!isInt(background.maxConcurrent) || background.maxConcurrent < 0 || background.maxConcurrent > 255) {
+    fail('background', 'Max concurrent councils must be a whole number from 0 to 255 (0 disables the tool).')
+  }
+  if (typeof background.notifyOnComplete !== 'boolean') {
+    fail('background', 'Completion notification must be on or off.')
+  }
+  if (!isInt(background.completionMessageMaxChars) || background.completionMessageMaxChars < 1000 || background.completionMessageMaxChars > 200000) {
+    fail('background', 'Completion message size must be a whole number from 1000 to 200000 characters.')
+  }
+
   return { errors, warnings, errorCount: Object.keys(errors).length }
 }
 
@@ -577,6 +610,7 @@ function councilSettingsBuildPatch(draft, baseline) {
   if (councilSettingsJson(draft.prompts) !== councilSettingsJson(baseline.prompts)) patch.prompts = draft.prompts
   if (councilSettingsJson(draft.extraAllowedRoutes) !== councilSettingsJson(baseline.extraAllowedRoutes)) patch.extraAllowedRoutes = draft.extraAllowedRoutes
   if (councilSettingsJson(draft.fallback) !== councilSettingsJson(baseline.fallback)) patch.fallback = draft.fallback
+  if (councilSettingsJson(draft.background) !== councilSettingsJson(baseline.background)) patch.background = draft.background
   return patch
 }
 
@@ -807,6 +841,65 @@ function councilSettingsPromptEditor(props) {
     )
   })
   return h('div', null, cards)
+}
+
+/**
+ * Background councils editor (CONTRACTS §1 `background`): default mode, the
+ * concurrent-council cap (0 disables the tool), completion notification and
+ * its message size.
+ */
+function CouncilSettingsBackgroundEditor(props) {
+  const background = props.background
+  const disabled = props.disabled === true
+  const update = patch => props.onChange(Object.assign({}, background, patch))
+  return h('div', null,
+    h('div', { className: 'dshCouncilSettingsRow' },
+      h('label', { className: 'dshCouncilSettingsLabel' }, 'Default run mode'),
+      h(Select, {
+        value: background.defaultMode,
+        disabled,
+        'aria-label': 'Default run mode',
+        onChange: value => update({ defaultMode: value }),
+      },
+        councilSettingsOption('foreground', 'Foreground — the tool waits for the full review', false),
+        councilSettingsOption('background', 'Background — return immediately, report arrives as a chat message', false)),
+      h('p', { className: 'dshCouncilHint' }, 'Background runs keep working while you keep chatting; when one finishes, its report summary is delivered to this chat. You can also pass background:true on a single call.')),
+    h('div', { className: 'dshCouncilSettingsRow' },
+      h('label', { className: 'dshCouncilSettingsLabel' }, 'Max concurrent councils (0 = disabled)'),
+      h(NumberInput, {
+        value: background.maxConcurrent,
+        min: 0,
+        max: 255,
+        disabled,
+        'aria-label': 'Max concurrent councils',
+        onChange: value => update({ maxConcurrent: value }),
+      }),
+      h('p', { className: 'dshCouncilHint' }, 'Per chat, 0–255. At the cap a new call is rejected and names the active run ids. 0 disables the council_review tool entirely.')),
+    h('div', { className: 'dshCouncilCheckRow' },
+      h('input', {
+        type: 'checkbox',
+        id: 'dsh-council-background-notify',
+        checked: background.notifyOnComplete === true,
+        disabled,
+        'aria-label': 'Notify this chat when a background council finishes',
+        onChange: event => update({ notifyOnComplete: event.target.checked === true }),
+      }),
+      h('div', null,
+        h('label', { className: 'dshCouncilCheckLabel', htmlFor: 'dsh-council-background-notify' }, 'Deliver the report to this chat on completion'),
+        h('p', { className: 'dshCouncilHint' }, 'Sends a follow-up message with the status, summary and a report excerpt; the full report stays in the Council Room.'))),
+    h('div', { className: 'dshCouncilSettingsRow' },
+      h('label', { className: 'dshCouncilSettingsLabel' }, 'Completion message size cap (chars)'),
+      h(NumberInput, {
+        value: background.completionMessageMaxChars,
+        min: 1000,
+        max: 200000,
+        disabled,
+        'aria-label': 'Completion message size cap',
+        onChange: value => update({ completionMessageMaxChars: value }),
+      }),
+      h('p', { className: 'dshCouncilHint' }, 'The delivered message is capped at this size; the full report is always in the run record.')),
+    props.error !== undefined ? h('p', { className: 'dshCouncilFieldWarn' }, props.error) : null,
+  )
 }
 
 /**
@@ -1235,6 +1328,19 @@ function CouncilSettingsForm(props) {
       description: 'Each role starts from the shipped prompt. Edit a box to save an override; Reset to default removes it. Placeholder names are host-provided when available.',
     },
       councilSettingsPromptEditor({ draft, payload, disabled, setPrompt, resetPrompt }),
+    ),
+
+    h(Section, {
+      key: 'background',
+      title: 'Background councils',
+      description: 'Let a council run while you keep using this chat: the tool returns immediately and the report arrives as a message when the run ends. Multiple councils can run at once, each under its own run id.',
+    },
+      CouncilSettingsBackgroundEditor({
+        background: draft.background,
+        disabled,
+        error: errors.background,
+        onChange: background => update(current => Object.assign({}, current, { background })),
+      }),
     ),
 
     h(Section, {

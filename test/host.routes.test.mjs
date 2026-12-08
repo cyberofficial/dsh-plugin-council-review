@@ -128,11 +128,13 @@ test('GET /config returns config, defaults, catalog, allowedRoutes and promptPla
     )
     assert.equal(response.status, 200)
     const body = await response.json()
-    assert.deepEqual(Object.keys(body).sort(), ['allowedRoutes', 'catalog', 'config', 'defaults', 'promptPlaceholders'])
+    assert.deepEqual(Object.keys(body).sort(), ['activeCouncils', 'allowedRoutes', 'catalog', 'config', 'defaults', 'maxConcurrentCouncils', 'promptPlaceholders'])
     assert.deepEqual(body.config, defaultSettings())
     assert.deepEqual(body.defaults, { ...defaultSettings(), prompts: DEFAULT_PROMPTS }, 'defaults must ship the prompt text the editor shows')
     assert.deepEqual(body.catalog, CATALOG)
     assert.equal(body.allowedRoutes, null)
+    assert.equal(body.activeCouncils, 0)
+    assert.equal(body.maxConcurrentCouncils, 64)
     assert.deepEqual(Object.keys(body.promptPlaceholders).sort(), ['compiler', 'lead', 'reviewer', 'security', 'worker'])
     assert.ok(Array.isArray(body.promptPlaceholders.reviewer))
     assert.ok(body.promptPlaceholders.reviewer.length > 0)
@@ -218,7 +220,7 @@ test('GET /runs lists summaries, filters by sessionId, and returns run detail by
     const listed = await (await call(handler, ROUTE_PATHS.runs)).json()
     assert.equal(listed.runs.length, 2)
     assert.deepEqual(Object.keys(listed.runs[0]).sort(), [
-      'approved', 'approvedWeight', 'cancelled', 'createdAt', 'maxRounds', 'mode', 'openable',
+      'approved', 'approvedWeight', 'background', 'cancelled', 'createdAt', 'maxRounds', 'mode', 'openable',
       'round', 'runId', 'seats', 'sessionId', 'status', 'title', 'totalWeight', 'updatedAt',
     ].sort())
     assert.equal(listed.runs[0].runId, secondId, 'newest first')

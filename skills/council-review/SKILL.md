@@ -50,6 +50,12 @@ user wants you to simply execute.
   a child may be retried on a different model/provider or after a time limit. Do
   not claim a single model produced the whole run, and relay the report's
   “Model fallbacks” section instead of describing retries as your own doing.
+- `background`: set `true` when the user wants the council to run while they keep
+  chatting — the tool returns immediately with the run id and the report is
+  delivered back to this chat as a message when the run ends. Multiple councils
+  can run at once (each gets its own run id); the configured cap may reject a new
+  one, in which case the error names the active run ids. Omit to use the default
+  mode from Settings.
 - `directory`: **always pass the absolute path of the repository/folder the
   review is about** when you know it (from the user, the workspace, or the files
   they reference). Every seat then starts in that folder instead of guessing a

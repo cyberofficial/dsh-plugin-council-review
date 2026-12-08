@@ -68,6 +68,7 @@ function installFetch(window) {
     sessionId: 'session-render',
     title: 'Render review',
     status: 'changes-requested',
+    background: true,
     mode: 'proposal',
     round: 1,
     maxRounds: 3,
@@ -141,11 +142,14 @@ function installFetch(window) {
         enabled: true, routes: [], perRole: { lead: null, reviewer: null, security: null, compiler: null, worker: null },
         loop: false, maxSwitches: 6, maxRunSwitches: 60, timeLimitSeconds: 0, delayMs: 1500, sticky: 'run',
       },
+      background: { defaultMode: 'foreground', maxConcurrent: 64, notifyOnComplete: true, completionMessageMaxChars: 20000 },
     },
     defaults: { minSeats: 3, maxSeats: 7, maxRounds: 3 },
     catalog: [{ provider: 'acme', name: 'Command Code', models: [{ model: 'model-flash', name: 'Flash', reasoningEfforts: ['off', 'max'] }] }],
     allowedRoutes: null,
     promptPlaceholders: { reviewer: ['runId'], lead: ['runId'] },
+    activeCouncils: 1,
+    maxConcurrentCouncils: 64,
   }
   const respond = body => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
   window.fetch = (input) => {
@@ -153,7 +157,7 @@ function installFetch(window) {
     if (url.pathname.endsWith('/config')) return respond(config)
     if (url.pathname.endsWith('/runs')) {
       if (url.searchParams.get('runId')) return respond({ run })
-      return respond({ runs: [{ runId: run.runId, title: run.title, status: run.status, round: run.round, maxRounds: run.maxRounds, createdAt: now, updatedAt: now, sessionId: run.sessionId, approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 3, openable: true, cancelled: false }] })
+      return respond({ runs: [{ runId: run.runId, title: run.title, status: 'reviewing', round: run.round, background: true, maxRounds: run.maxRounds, createdAt: now, updatedAt: now, sessionId: run.sessionId, approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 3, openable: true, cancelled: false }] })
     }
     if (url.pathname.endsWith('/progress')) return respond({ seq: 0, events: [] })
     return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'not found' }) })
@@ -285,6 +289,9 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     assert.match(seatOne.textContent, /fallback/u, 'a switched seat must be marked as a fallback')
     // 3. The report and per-round votes are present.
     assert.match(roomText, /Changes requested/u)
+    // 2c. Background pill and the N/M active-councils counter render.
+    assert.match(roomText, /background/u)
+    assert.match(roomText, /1\/64 active/u)
     header.root.unmount()
 
     // 4. Tool row renders with its Open Council Room action.
@@ -311,6 +318,10 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     assert.match(settingsText, /Maximum rounds|Max rounds/u)
     assert.match(settingsText, /Model fallback/u, 'the fallback settings section must render')
     assert.match(settingsText, /Enable fallback routes/u)
+    // Background councils section renders.
+    assert.match(settingsText, /Background councils/u)
+    assert.match(settingsText, /Max concurrent councils/u)
+    assert.ok(settings.container.querySelector('[aria-label="Max concurrent councils"]') !== null)
     // Regression: the fallback selects must render real <option> children (an
     // empty select is unusable, and this shipped once because the options were
     // passed as a prop instead of as children).

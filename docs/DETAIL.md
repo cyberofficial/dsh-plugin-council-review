@@ -55,6 +55,12 @@ served bundle is stale.
   `fallbacks[]`, the report renders §3b, and the room marks the seat with the
   route that actually served it. In-turn switching is impossible (CONTRACTS §5b),
   which is why every attempt is a new activation.
+- **Background councils.** With `background: true` the tool returns immediately;
+  the run owns a private AbortController (the tool's exec.signal is not forwarded),
+  so the main chat stays usable. On completion the plugin calls
+  `agent.followup()` on the calling agent with a capped report message. Admission
+  is capped per chat by `background.maxConcurrent` (0 = tool disabled). See
+  CONTRACTS §5c.
 - **Role protocol skills.** The plugin also registers `council-review-seat`,
   `council-review-compiler` and `council-review-worker` (model-invocable only).
   Every child task message begins with an instruction to load its role skill; the
