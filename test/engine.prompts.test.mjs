@@ -306,3 +306,54 @@ test('parseVoteText falls back defensively and never throws', () => {
   assert.deepEqual(parseVoteText(42), { ok: false, reason: 'EMPTY_TEXT' })
   assert.deepEqual(parseVoteText('{"verdict":"maybe"}'), { ok: false, reason: 'UNKNOWN_VERDICT' })
 })
+
+
+test('a substituted value may contain braces without tripping the guard', () => {
+  // A revision, diff or plan can legitimately mention {{placeholders}}; only
+  // the template's own syntax is validated (regression: real council runs died
+  // here when the plan under review documented placeholders).
+  const body = 'plan documents {{agentName}} and {{provider, model}}'
+  const prompt = buildReviewerPrompt({
+    seat: { seatId: 'seat-1', role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', brief: 'b' },
+    run: { runId: 'r', outcome: 'o', proposal: body },
+    revision: { id: 'rev-1', body },
+    round: 1,
+  })
+  assert.match(prompt, /\{\{agentName\}\}/u)
+  assert.match(prompt, /\{\{provider, model\}\}/u)
+
+  // Malformed template syntax still throws.
+  assert.throws(() => renderTemplate('x {{bad-name}}', {}), /placeholder syntax/u)
+  // Unknown but well-formed placeholders still throw.
+  assert.throws(() => renderTemplate('x {{nope}}', {}), /unknown prompt placeholder/u)
+})
+
+test('reviewer and security prompts name the seat agent, falling back to the area', () => {
+  assert.ok(PROMPT_PLACEHOLDERS.reviewer.includes('agentName'))
+  assert.ok(PROMPT_PLACEHOLDERS.security.includes('agentName'))
+  assert.match(DEFAULT_PROMPTS.reviewer, /\{\{agentName\}\}/)
+  assert.match(DEFAULT_PROMPTS.security, /\{\{agentName\}\}/)
+
+  const customSeat = {
+    seatId: 'seat-2',
+    name: 'Privacy Reviewer',
+    role: 'Privacy Reviewer',
+    area: 'Privacy Reviewer',
+    weight: 1,
+    kind: 'regular',
+    brief: 'GDPR concerns',
+  }
+  const reviewer = buildReviewerPrompt({ seat: customSeat, run: { runId: 'r', proposal: 'p' }, round: 1 })
+  assert.match(reviewer, /Seat agent: Privacy Reviewer\./)
+  assert.doesNotMatch(reviewer, /\{\{agentName\}\}/)
+
+  // A seat without a name renders its area as the agent name.
+  const anonymousSeat = { seatId: 'seat-1', role: 'tests', area: 'tests', weight: 1, kind: 'regular', brief: 'b' }
+  const anonymous = buildReviewerPrompt({ seat: anonymousSeat, run: { runId: 'r', proposal: 'p' }, round: 1 })
+  assert.match(anonymous, /Seat agent: tests\./)
+
+  // The security template receives the same fact.
+  const securitySeat = { seatId: 'seat-3', role: 'security', area: 'security', weight: 2, kind: 'security', brief: 'b' }
+  const security = buildReviewerPrompt({ seat: securitySeat, run: { runId: 'r', proposal: 'p' }, round: 1 })
+  assert.match(security, /Seat agent: security\./)
+})

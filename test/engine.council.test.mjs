@@ -6,6 +6,8 @@ import {
   SECURITY_WEIGHT_KEY,
   APPROVAL_THRESHOLD,
   REVIEW_AREAS,
+  DEFAULT_AGENTS,
+  resolveAgentRoster,
   planCouncil,
   validateVote,
   tallyVotes,
@@ -311,4 +313,118 @@ test('disabling the security seat keeps an odd all-weight-1 council (no 50/50 ti
   assert.equal(five.seats.length, 5)
   assert.equal(five.totalWeight, 5)
   assert.equal(five.securitySeatId, undefined)
+})
+
+test('DEFAULT_AGENTS is the seven-agent catalogue with brief text and no security agent', () => {
+  assert.deepEqual(DEFAULT_AGENTS.map(agent => agent.id), [
+    'correctness', 'compatibility', 'tests', 'maintenance', 'performance', 'api-design', 'data-handling',
+  ])
+  for (const agent of DEFAULT_AGENTS) {
+    assert.equal(typeof agent.name, 'string')
+    assert.ok(agent.name.length > 0)
+    assert.equal(typeof agent.brief, 'string')
+    assert.ok(agent.brief.length > 0)
+  }
+  assert.ok(!DEFAULT_AGENTS.some(agent => agent.id === 'security'))
+  assert.equal(DEFAULT_AGENTS.find(agent => agent.id === 'correctness').name, 'Correctness')
+})
+
+test('resolveAgentRoster orders enabled custom agents first, then defaults in REVIEW_AREAS order', () => {
+  const roster = resolveAgentRoster({
+    custom: [
+      { id: 'privacy', name: 'Privacy', brief: 'GDPR concerns', model: null },
+      { id: 'disabled-one', name: 'Nope', enabled: false },
+      { id: 'later', name: 'Later', enabled: true },
+    ],
+    defaults: {
+      tests: { enabled: false },
+      performance: { model: { provider: 'acme', model: 'model-pro' } },
+      bogus: { enabled: true },
+    },
+  })
+  assert.deepEqual(roster.map(agent => agent.agentId), [
+    'privacy', 'later', 'correctness', 'compatibility', 'maintenance', 'performance', 'api-design', 'data-handling',
+  ])
+  assert.deepEqual(roster[0], { agentId: 'privacy', name: 'Privacy', brief: 'GDPR concerns', model: null })
+  assert.equal(roster[1].name, 'Later')
+  const performance = roster.find(agent => agent.agentId === 'performance')
+  assert.deepEqual(performance.model, { provider: 'acme', model: 'model-pro' })
+  assert.equal(roster.find(agent => agent.agentId === 'correctness').model, null)
+  assert.equal(roster.find(agent => agent.agentId === 'correctness').name, 'Correctness')
+  // Array form of `defaults` is accepted too; unknown default ids are ignored.
+  const arrayForm = resolveAgentRoster({
+    defaults: [{ id: 'security' }, { id: 'performance', enabled: false }],
+  })
+  assert.equal(arrayForm.length, 6)
+  assert.ok(!arrayForm.some(agent => agent.agentId === 'performance'))
+  assert.equal(resolveAgentRoster().length, DEFAULT_AGENTS.length)
+})
+
+test('planCouncil seats roster agents: custom display names, default area labels, pool cycling', () => {
+  const roster = [
+    { agentId: 'privacy', name: 'Privacy', brief: 'GDPR concerns', model: null },
+    { agentId: 'correctness', name: 'Correctness', brief: 'logic errors', model: null },
+  ]
+  const plan = planCouncil({ size: 5, minSeats: 3, maxSeats: 7, agents: roster })
+  assert.equal(plan.size, 5)
+  assert.deepEqual(plan.seats.map(seat => seat.name), ['Privacy', 'correctness', 'Privacy', 'correctness', 'security'])
+  assert.deepEqual(plan.seats.map(seat => seat.area), ['Privacy', 'correctness', 'Privacy', 'correctness', 'security'])
+  assert.deepEqual(plan.seats.map(seat => seat.agentId), ['privacy', 'correctness', 'privacy', 'correctness', undefined])
+  assert.equal(plan.seats[0].kind, 'regular')
+  assert.equal(plan.seats[0].weight, 1)
+  assert.equal(plan.seats[0].role, 'Privacy')
+  assert.equal(plan.seats[0].brief, 'GDPR concerns')
+  assert.match(plan.seats[1].brief, /Review this revision for correctness: logic errors/)
+  // Default agents keep name === area so existing report/room rows stay identical.
+  assert.equal(plan.seats[1].name, plan.seats[1].area)
+  // Exactly one security seat, last, double weight, no agentId.
+  assert.equal(plan.seats[4].kind, 'security')
+  assert.equal(plan.seats[4].weight, 2)
+  assert.equal(plan.seats[4].area, 'security')
+  assert.equal(plan.seats[4].agentId, undefined)
+  assert.equal(plan.totalWeight, 6)
+  assert.equal(plan.securitySeatId, 'seat-5')
+  // selectedAgentIds picks exactly those agents, in the given order.
+  const selected = planCouncil({ size: 3, minSeats: 3, maxSeats: 7, agents: roster, selectedAgentIds: ['correctness', 'privacy'] })
+  assert.deepEqual(selected.seats.map(seat => seat.name), ['correctness', 'Privacy', 'security'])
+  assert.equal(selected.seats[2].kind, 'security')
+})
+
+test('planCouncil rejects unknown selected agents and empty rosters', () => {
+  const roster = [{ agentId: 'correctness', name: 'Correctness', brief: '', model: null }]
+  assert.throws(
+    () => planCouncil({ agents: roster, selectedAgentIds: ['nope'] }),
+    error => error instanceof RangeError && /E_UNKNOWN_AGENT/.test(error.message) && /"nope"/.test(error.message),
+  )
+  assert.throws(() => planCouncil({ agents: [] }), /E_NO_AGENTS/)
+  assert.throws(() => planCouncil({ agents: roster, selectedAgentIds: [] }), /E_NO_AGENTS/)
+  // selectedAgentIds needs a roster to validate against.
+  assert.throws(() => planCouncil({ selectedAgentIds: ['correctness'] }), /E_NO_AGENTS/)
+})
+
+test('legacy area plans keep the old area labels and gain agentId/name', () => {
+  const plan = planCouncil({ size: 3, areas: ['performance', 'tests'] })
+  assert.deepEqual(plan.seats.map(seat => seat.name), ['performance', 'tests', 'security'])
+  assert.deepEqual(plan.seats.map(seat => seat.agentId), ['performance', 'tests', undefined])
+  assert.equal(plan.seats[0].role, plan.seats[0].area)
+  assert.ok(plan.seats.slice(0, 2).every(seat => seat.name === seat.area))
+})
+
+test('resolveAgentRoster honours raw boolean default-agent toggles', () => {
+  const roster = resolveAgentRoster({ defaults: { correctness: false, performance: false, tests: true } })
+  const ids = roster.map(agent => agent.agentId)
+  assert.ok(!ids.includes('correctness'), 'raw false must disable the default agent')
+  assert.ok(!ids.includes('performance'), 'raw false must disable the default agent')
+  assert.ok(ids.includes('tests'), 'raw true keeps the default agent enabled')
+  assert.equal(ids.length, DEFAULT_AGENTS.length - 2)
+
+  // The { enabled: false } object form still disables; raw true is still enabled.
+  const objectForm = resolveAgentRoster({ defaults: { compatibility: { enabled: false }, maintenance: true } })
+  const objectIds = objectForm.map(agent => agent.agentId)
+  assert.ok(!objectIds.includes('compatibility'))
+  assert.ok(objectIds.includes('maintenance'))
+
+  // A raw false in a custom-agent list is disabled too.
+  const withRawCustom = resolveAgentRoster({ custom: [false, { id: 'privacy', name: 'Privacy' }] })
+  assert.ok(withRawCustom.some(agent => agent.agentId === 'privacy'))
 })

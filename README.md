@@ -95,7 +95,7 @@ the user-facing skill list.
 - when a council is appropriate (panel/multi-review, high-stakes design, auth or
   data changes) and when it is not (quick questions);
 - the tool arguments: `proposal`, `outcome`, optional `acceptance_criteria`,
-  `diff`, `mode`, `council_size`, `rounds`, `models`, `focus`,
+  `diff`, `mode`, `council_size`, `rounds`, `models`, `agents`, `focus`,
   `authorized_paths`;
 - the vote lock (security seat weight 2, approval needs strictly >75% of the
   full assigned weight), and that approval is only a recommendation;
@@ -128,6 +128,7 @@ forever.
 | `council_size` | integer | no | settings `defaultSeats` (0 = lead chooses) | Odd seat count; bounded by `minSeats`/`maxSeats`. |
 | `rounds` | integer | no | settings `maxRounds` (3) | Round limit override for this run. |
 | `models` | object | no | inherits the active model | Per-role route overrides: `lead`, `reviewer`, `security`, `compiler`, `worker`; each `{provider, model, reasoning_effort?}`. |
+| `agents` | string[] | no | every enabled agent | Seat-agent ids from Settings to seat this council, in order. Omit to seat every enabled agent; an unknown or disabled id fails the call before any child starts. |
 | `authorized_paths` | string[] | no | — | Files/directories the worker may edit when `mode: "apply"`. |
 | `focus` | string | no | — | Extra focus the lead folds into the seat briefs. |
 | `directory` | string | no | session working directory | Absolute path of the repo/folder under review. Every seat starts there, so they do not waste turns locating the code. |
@@ -200,6 +201,13 @@ Full worked arithmetic is in [docs/VOTES.md](docs/VOTES.md).
 - **Whole-run override.** Pass `models` on the tool call to set several roles at
   once; omitted roles fall back to settings overrides and then to the inherited
   route.
+- **Seat-agent models.** A custom seat agent can carry its own route
+  (`{provider, model, reasoningEffort?}`) in Settings → Council Review → Agents.
+  For a regular seat the precedence is: explicit per-run `models.reviewer` (it
+  covers every reviewer seat) > that seat agent's model >
+  `roleModels.reviewer` > the inherited route. The security seat is fixed and
+  always uses the `security` role route. Per-agent routes go through the same
+  catalog and session-route authorization as role models, before a child starts.
 - **Validation happens before any child starts.** A route must name a provider
   and a model present in the catalog and be permitted for the calling session to
   delegate to. Unknown provider, unknown model, unknown reasoning effort, and a
@@ -227,11 +235,19 @@ itself. Council approval is a recommendation.
   rounds) and a Show/Collapse toggle; never truncated.
 - **Center** — the proposal/revision currently under review.
 - **Seats** — one seat per council member in a grid around the revision, with
-  role/area, the model that actually served it, status and weight; a seat that
-  switched models carries a `fallback` pill, and the security seat is marked with
-  weight `2` and its security priority.
+  role/area, the model that actually served it, status and weight; a working seat
+  shows a `live` pill and `reviewing · live`, a seat that switched models carries a
+  `fallback` pill, and the security seat is marked with weight `2` and its security
+  priority.
+- **Live seat chat** — a seat records its child session as soon as DSH starts the
+  activation, so a reviewer that is still working already has an address. Clicking
+  it opens the native read-only subagent transcript in the right sidebar, which
+  follows the live stream while the seat is still reviewing. The record is closed
+  in place when the attempt settles, and any record still marked live is swept when
+  the run ends or when a restart finalizes an interrupted run.
 - **Compiler and worker desks** — what the compiler consolidated and what the
-  worker changed this round.
+  worker changed this round. A desk reports `running` while its child is working,
+  not only after it settles.
 - **Weighted tally** — the last round's `approvedWeight` / `totalWeight` and
   ratio, straight from the host tally. It never renders "approved" unless the
   strict lock passed (exactly 75% is not approved).
@@ -255,9 +271,21 @@ itself. Council approval is a recommendation.
 ## Settings → Council Review
 
 Open **Settings → Council Review** (a nav row next to the other settings
-sections). Every editable field below is in the panel; Save posts the changed
-fields and Reload re-reads them. Fields marked as fixed product rules are not
-editable. Values are stored host-side in
+sections). The panel is organised in **five tabs**:
+
+| Tab | Fields |
+| --- | --- |
+| **General** | council sizing and the security seat, round/concurrency limits, defaults for new runs, council child reasoning effort |
+| **Agents** | the seat-agent roster: shipped default agents on/off, custom agents (name, brief, optional model), add/remove/reorder |
+| **Models** | one route per role, plus the `extraAllowedRoutes` allowlist |
+| **Runtime** | background councils and model fallback |
+| **Prompts** | one prompt template per role, with shipped defaults and per-field Reset |
+
+All five panels stay mounted and only the inactive ones are hidden, so switching
+tabs never discards what you typed. A tab that owns a validation error shows a dot
+with the number of problems, and the tab bar is keyboard-navigable (arrow keys,
+Home/End). Save posts the changed fields and Reload re-reads them. Fields marked
+as fixed product rules are not editable. Values are stored host-side in
 `$DSH_HOME/council-review/settings.json` (`~/.dsh/council-review/settings.json`
 by default).
 
@@ -284,6 +312,35 @@ by default).
 | `codeReviewDefault` | `patch` | Code reviews return a unified diff patch (read-only) by default; `apply` edits files only with `authorized_paths`. |
 | `requireAuthorizedPaths` | `true` | Refuse write-capable code review unless authorized paths are supplied. |
 
+### Seat agents
+
+The council's reviewer seats are built from a **seat-agent roster** in the
+**Agents** tab. Seven default agents ship with the plugin — `correctness`,
+`compatibility`, `tests`, `maintenance`, `performance`, `api-design` and
+`data-handling` — each with a focus brief, and each can be switched off. Security
+is **not** an agent: it is the one fixed privileged seat, always planned
+separately.
+
+- **Roster order.** Enabled **custom agents first** (in the order you arrange
+  them), then the enabled default agents in the order above. The lead fills the
+  odd council from that roster, cycling it when the council is larger than the
+  roster. A disabled agent is never seated.
+- **Custom agents.** Each custom agent has an `id` (stable lowercase slug, fixed
+  once created), a name (1–60 characters, unique case-insensitively), a brief
+  (1–2000 characters: what this reviewer checks) and an optional model override.
+  Up to **32** custom agents. Custom ids share one namespace with the seven
+  default ids, so selecting a seat agent by id is never ambiguous.
+- **Choosing agents per run.** The `agents` tool argument takes the ids to seat,
+  in order; omit it to seat every enabled agent. Every id must be in the enabled
+  roster — an unknown or disabled id fails the call before any child starts.
+- **Per-agent models.** A custom agent's model (`{provider, model,
+  reasoningEffort?}`) is validated against the provider catalog and the session's
+  permitted routes at run start, exactly like a role model. Leaving it on
+  **Inherit** uses the reviewer route.
+- **Precedence.** For a regular seat: explicit per-run `models.reviewer` > the
+  seat agent's own model > `roleModels.reviewer` > the inherited route. The
+  security seat always uses the `security` role route.
+
 ### Role models
 
 One route per role — `lead`, `reviewer`, `security`, `compiler`, `worker` — each
@@ -306,8 +363,8 @@ Available placeholders per role:
 | Role | Placeholders |
 | --- | --- |
 | `lead` | `runId`, `mode`, `revisionId`, `minSeats`, `maxSeats`, `defaultSeats`, `maxRounds`, `reviewAreas` |
-| `reviewer` | `seatId`, `role`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
-| `security` | `seatId`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
+| `reviewer` | `seatId`, `agentName`, `role`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
+| `security` | `seatId`, `agentName`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
 | `compiler` | `runId`, `mode`, `round`, `revisionId`, `seats`, `votes` |
 | `worker` | `runId`, `mode`, `round`, `revisionId`, `brief`, `outcome`, `acceptanceCriteria`, `authorizedPaths`, `codeReviewDefault`, `proposal`, `diff` |
 

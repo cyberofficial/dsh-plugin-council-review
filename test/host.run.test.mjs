@@ -3,7 +3,8 @@
  * Covers: two-round flow, compiler evidence/attribution preservation, revision
  * change + fresh votes, cancellation mid-round, round exhaustion, no-progress,
  * failed reviewer weight, duplicate/stale vote admission, model capture freeze,
- * persistence/reload, and the read-only patch default.
+ * persistence/reload, the read-only patch default, and the live seat/desk
+ * session records the Council Room opens while a child is still working.
  */
 
 import assert from 'node:assert/strict'
@@ -13,7 +14,30 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { acceptVote, runCouncil, SEAT_SESSION_MODE } from '../lib/host/run.js'
+import {
+  finalizeInterruptedRuns, newRunId, runFile, writeRun,
+} from '../lib/host/run-store.js'
 import { defaultSettings } from '../lib/host/settings-store.js'
+
+/** A promise a test releases by hand, so a child stays live while it is observed. */
+function gate() {
+  let release
+  const promise = new Promise((resolve) => {
+    release = resolve
+  })
+  return { promise, release }
+}
+
+/** Poll a predicate on the event loop until it yields a truthy value. */
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = predicate()
+    if (value !== undefined && value !== null && value !== false) return value
+    if (Date.now() > deadline) throw new Error('timed out waiting for the live run state')
+    await new Promise((resolve) => { setTimeout(resolve, 2) })
+  }
+}
 
 /** Parse the deterministic activation label. */
 function parseLabel(label) {
@@ -49,13 +73,16 @@ function makeCtx({ outputs, sessionRoutes = null, startError = null, onStart = n
         calls.push(call)
         if (onStart !== null) onStart(call)
         const script = outputs(call)
+        const payload = {
+          output: [{ type: 'text', text: script?.text ?? '' }],
+          structured: script?.structured,
+          stopReason: script?.stopReason ?? 'completed',
+        }
         const result = script?.pending === true
           ? new Promise(() => {})
-          : Promise.resolve({
-            output: [{ type: 'text', text: script?.text ?? '' }],
-            structured: script?.structured,
-            stopReason: script?.stopReason ?? 'completed',
-          })
+          : script?.defer !== undefined
+            ? Promise.resolve(script.defer).then(() => payload)
+            : Promise.resolve(payload)
         return {
           childId,
           name: request.label,
@@ -205,6 +232,262 @@ test('two-round run: revise → compiler brief → worker revision → approve',
   }
 })
 
+test('a live seat session appears while the child works and is closed in place', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const seatGate = gate()
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'reviewer' || parsed?.role === 'security') {
+          const vote = { verdict: 'approve', findings: [] }
+          // Hold seat-1's round-1 child open so the live record is observable.
+          if (parsed.round === 1 && parsed.seatId === 'seat-1') {
+            return { structured: vote, defer: seatGate.promise }
+          }
+          return { structured: vote }
+        }
+        return twoRoundOutputs(call)
+      },
+    })
+    let runRef
+    const pending = runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 1, concurrency: 3 } },
+      onStarted: ({ run }) => { runRef = run },
+    })
+    // The record must exist BEFORE the activation settles, for the seat that is
+    // still working (the fast seats close theirs in the same tick).
+    const live = await waitFor(() => runRef?.seats
+      ?.find(seat => seat.seatId === 'seat-1')
+      ?.sessions.find(session => session.live === true))
+    assert.equal(typeof live.childSessionId, 'string')
+    assert.equal(live.childSessionId.startsWith('child-'), true)
+    assert.equal(live.endedAt, null)
+    assert.equal(live.status, 'running')
+    assert.equal(live.live, true)
+    assert.equal(live.available, true)
+    assert.equal(live.mode, SEAT_SESSION_MODE)
+    assert.equal(live.parentSessionId, 'sess-1')
+    assert.equal(live.round, 1)
+    assert.equal(live.revisionId, 'rev-1')
+
+    const owningSeat = runRef.seats.find(seat => seat.sessions.includes(live))
+    assert.equal(owningSeat.seatId, 'seat-1')
+    seatGate.release()
+    const result = await pending
+    assert.equal(result.status, 'approved')
+
+    // The SAME record object is closed: one record per attempt, never a duplicate.
+    const sameChild = owningSeat.sessions.filter(session => session.childSessionId === live.childSessionId)
+    assert.equal(sameChild.length, 1)
+    assert.equal(sameChild[0], live)
+    assert.equal(live.live, false)
+    assert.equal(live.status, 'done')
+    assert.equal(live.stopReason, 'completed')
+    assert.equal(typeof live.endedAt, 'string')
+    // No seat keeps a phantom live record once the run is terminal.
+    for (const seat of result.run.seats) {
+      for (const session of seat.sessions) {
+        assert.notEqual(session.live, true)
+        assert.equal(typeof session.endedAt, 'string')
+      }
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('compiler and worker desks are running and live while their child works', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const compilerGate = gate()
+    const workerGate = gate()
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          return {
+            structured: parsed.round >= 2
+              ? { verdict: 'approve', findings: [] }
+              : { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] },
+          }
+        }
+        if (parsed.role === 'compiler') {
+          return { structured: { brief: `brief r${parsed.round}` }, defer: compilerGate.promise }
+        }
+        if (parsed.role === 'worker') {
+          return { structured: { changeSummary: `change r${parsed.round}` }, defer: workerGate.promise }
+        }
+        return { text: '' }
+      },
+    })
+    let runRef
+    const pending = runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 2, concurrency: 3 } },
+      onStarted: ({ run }) => { runRef = run },
+    })
+
+    const compilerLive = await waitFor(() => runRef?.compiler?.sessions?.find(session => session.live === true))
+    assert.equal(runRef.status, 'compiling')
+    assert.equal(runRef.compiler.status, 'running')
+    assert.equal(compilerLive.endedAt, null)
+    assert.equal(compilerLive.live, true)
+    assert.equal(compilerLive.available, true)
+    assert.equal(compilerLive.round, 1)
+    compilerGate.release()
+
+    const workerLive = await waitFor(() => runRef?.worker?.sessions?.find(session => session.live === true))
+    assert.equal(runRef.status, 'revising')
+    assert.equal(runRef.worker.status, 'running')
+    assert.equal(workerLive.endedAt, null)
+    assert.equal(workerLive.live, true)
+    assert.equal(workerLive.available, true)
+    assert.equal(workerLive.round, 1)
+    workerGate.release()
+
+    const result = await pending
+    assert.equal(result.status, 'approved')
+    assert.equal(result.run.compiler.status, 'done')
+    assert.equal(result.run.worker.status, 'done')
+    for (const desk of [result.run.compiler, result.run.worker]) {
+      assert.equal(desk.sessions.length, 1, 'the finished attempt replaces the live placeholder')
+      for (const session of desk.sessions) {
+        assert.notEqual(session.live, true)
+        assert.equal(session.available, true)
+        assert.equal(typeof session.endedAt, 'string')
+      }
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a fallback retry keeps both attempt records and closes the latest one', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          const route = `${call.agentOptions.provider}/${call.agentOptions.model}`
+          return route === 'prov/m2'
+            ? { structured: { verdict: 'approve', findings: [] } }
+            : { stopReason: 'error', text: 'provider exploded' }
+        }
+        if (parsed.role === 'compiler') return { structured: { brief: 'brief' } }
+        return { structured: { changeSummary: 'changes' } }
+      },
+    })
+    const settings = {
+      ...defaultSettings(),
+      maxRounds: 1,
+      concurrency: 1,
+      // The session route policy must also allow the fallback model.
+      extraAllowedRoutes: [
+        { provider: 'prov', model: 'm1' },
+        { provider: 'prov', model: 'm2' },
+      ],
+      fallback: {
+        ...defaultSettings().fallback,
+        enabled: true,
+        routes: [{ provider: 'prov', model: 'm2' }],
+        delayMs: 0,
+      },
+    }
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings },
+    })
+    assert.equal(result.status, 'approved')
+    const seatOne = result.run.seats[0]
+    assert.equal(seatOne.sessions.length, 2, 'primary failure + fallback retry')
+    const [primary, retry] = seatOne.sessions
+    assert.equal(primary.route.model, 'm1')
+    assert.equal(primary.stopReason, 'error')
+    assert.equal(primary.live, false)
+    assert.equal(typeof primary.endedAt, 'string')
+    assert.equal(retry.route.model, 'm2')
+    assert.equal(retry.stopReason, 'completed')
+    assert.equal(retry.live, false)
+    assert.equal(typeof retry.endedAt, 'string')
+    assert.notEqual(primary.childSessionId, retry.childSessionId)
+    for (const seat of result.run.seats) {
+      for (const session of seat.sessions) assert.notEqual(session.live, true)
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('finalizeInterruptedRuns closes live seat and desk records on a cancelled run', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const runId = newRunId()
+    const startedAt = new Date().toISOString()
+    const liveRecord = (childSessionId) => ({
+      round: 1,
+      revisionId: 'rev-1',
+      childSessionId,
+      parentSessionId: 'sess-1',
+      mode: SEAT_SESSION_MODE,
+      startedAt,
+      endedAt: null,
+      live: true,
+      status: 'running',
+      available: true,
+    })
+    const interrupted = {
+      runId,
+      sessionId: 'sess-1',
+      title: 'interrupted run',
+      status: 'reviewing',
+      round: 1,
+      maxRounds: 2,
+      createdAt: startedAt,
+      startedAt,
+      updatedAt: startedAt,
+      finishedAt: null,
+      council: { size: 3, totalWeight: 4, threshold: 0.75, seats: [] },
+      seats: [{ seatId: 'seat-1', sessions: [liveRecord('child-1')] }],
+      compiler: { status: 'running', sessions: [liveRecord('child-2')] },
+      worker: { status: 'running', sessions: [liveRecord('child-3')] },
+      voteRounds: [],
+      timeline: [],
+      seq: 3,
+      report: '',
+    }
+    await writeRun(interrupted, { home })
+    const finalized = await finalizeInterruptedRuns({ home })
+    assert.equal(finalized, 1)
+    const persisted = JSON.parse(await readFile(runFile(runId, home), 'utf8'))
+    assert.equal(persisted.status, 'cancelled')
+    const records = [
+      ...persisted.seats.flatMap(seat => seat.sessions),
+      ...persisted.compiler.sessions,
+      ...persisted.worker.sessions,
+    ]
+    assert.equal(records.length, 3)
+    for (const record of records) {
+      assert.equal(record.live, false)
+      assert.equal(record.status, 'done')
+      assert.equal(record.endedAt, persisted.finishedAt)
+      assert.equal(record.stopReason, 'aborted')
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
 test('cancellation mid-round disposes every activation and still returns a cancelled report', async () => {
   const { home, cleanup } = await makeHome()
   try {
@@ -233,8 +516,18 @@ test('cancellation mid-round disposes every activation and still returns a cance
     assert.match(result.report, /cancelled/i)
     assert.equal(created.length > 0, true)
     assert.deepEqual([...disposals].sort(), [...created].sort())
+    // A cancelled run never leaves a phantom live seat behind.
+    const sessions = result.run.seats.flatMap(seat => seat.sessions)
+    assert.equal(sessions.some(session => session.live === true), false)
+    for (const session of sessions) {
+      assert.equal(typeof session.endedAt, 'string')
+      assert.equal(session.available, true)
+    }
     const persisted = JSON.parse(await readFile(join(home, 'council-review', 'runs', `${result.runId}.json`), 'utf8'))
     assert.equal(persisted.status, 'cancelled')
+    for (const seat of persisted.seats) {
+      for (const session of seat.sessions) assert.notEqual(session.live, true)
+    }
   } finally {
     await cleanup()
   }
@@ -402,6 +695,134 @@ test('read-only default: code review requests a patch and never applies edits', 
     assert.equal(result.run.revision.id, 'rev-2')
     assert.equal(result.run.revision.target, 'patch')
     assert.match(result.run.worker.patch, /\+limit\(\)/)
+  } finally {
+    await cleanup()
+  }
+})
+
+/** Reviewer/security script: approve every seat on every route. */
+function approveAllOutputs(call) {
+  const parsed = parseLabel(call.label)
+  if (parsed === undefined) return { text: '' }
+  if (parsed.role === 'reviewer' || parsed.role === 'security') {
+    return { structured: { verdict: 'approve', findings: [] } }
+  }
+  return { structured: { changeSummary: 'changes' } }
+}
+
+/** Activation route used, as `provider/model`. */
+function routeOf(call) {
+  const options = call.agentOptions ?? {}
+  return `${options.provider}/${options.model}`
+}
+
+test('a custom seat agent model reaches attempt 0; other seats keep the reviewer route', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const agents = defaultSettings().agents
+    agents.custom = [{
+      id: 'perf-review',
+      name: 'Perf Reviewer',
+      brief: 'hot paths and quadratic loops',
+      model: { provider: 'prov', model: 'm2' },
+      enabled: true,
+    }]
+    const settings = { ...defaultSettings(), maxRounds: 1, concurrency: 3, agents }
+    const { ctx, calls } = makeCtx({ outputs: approveAllOutputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: {
+        proposal: 'p',
+        outcome: 'o',
+        council_size: 3,
+        agents: ['correctness', 'perf-review'],
+      },
+      config: { home, settings },
+    })
+    assert.equal(result.status, 'approved')
+
+    // Selection order is respected: seat-1 correctness, seat-2 the custom agent.
+    assert.deepEqual(result.run.seats.map(seat => seat.agentId), ['correctness', 'perf-review', undefined])
+    const reviewers = calls.filter(call => parseLabel(call.label)?.role === 'reviewer')
+    const bySeat = seatId => reviewers.filter(call => parseLabel(call.label)?.seatId === seatId).map(routeOf)
+    assert.deepEqual(bySeat('seat-1'), ['prov/m1'], 'a default agent inherits the reviewer route')
+    assert.deepEqual(bySeat('seat-2'), ['prov/m2'], 'a custom agent starts its own model at attempt 0')
+    // The security seat is fixed: it never inherits an agent route.
+    assert.deepEqual(calls.filter(call => parseLabel(call.label)?.role === 'security').map(routeOf), ['prov/m1'])
+
+    // Seat display and the models payload expose the agent route.
+    assert.equal(result.run.seats[1].name, 'Perf Reviewer')
+    assert.equal(result.run.seats[1].model.model, 'm2')
+    assert.equal(result.run.models.agents['perf-review'].model, 'm2')
+    assert.equal(result.run.models.agents['perf-review'].display, 'prov/m2')
+    assert.equal(result.run.models.agents['perf-review'].inherited, false)
+    assert.equal(result.run.models.reviewer.model, 'm1')
+    // The prompt carries the seat agent name for {{agentName}}.
+    assert.match(bySeat('seat-2').length === 1 ? reviewers.find(call => parseLabel(call.label)?.seatId === 'seat-2').prompt[0].text : '', /Perf Reviewer/)
+    assert.match(result.report, /Perf Reviewer/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('an agent seat falls back to the configured route; the switch records the agent route', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const base = defaultSettings()
+    const agents = base.agents
+    agents.custom = [{
+      id: 'perf-review',
+      name: 'Perf Reviewer',
+      brief: 'hot paths',
+      model: { provider: 'prov', model: 'm2' },
+      enabled: true,
+    }]
+    const settings = {
+      ...base,
+      maxRounds: 1,
+      concurrency: 1,
+      agents,
+      // The reviewer route (m1) is the fallback for the agent seat. It equals the
+      // reviewer primary, so the host must keep the configured ladder independent
+      // of the role chain or the agent seat would have nothing to fall back to.
+      fallback: { ...base.fallback, enabled: true, routes: [{ provider: 'prov', model: 'm1' }], delayMs: 0 },
+    }
+    const { ctx, calls } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          return routeOf(call) === 'prov/m2'
+            ? { stopReason: 'error', text: 'agent provider exploded' }
+            : { structured: { verdict: 'approve', findings: [] } }
+        }
+        return { structured: { changeSummary: 'changes' } }
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings },
+    })
+    assert.equal(result.status, 'approved')
+
+    // The custom agent is first in the roster, so it owns seat-1.
+    assert.equal(result.run.seats[0].agentId, 'perf-review')
+    const seatOne = calls.filter(call => parseLabel(call.label)?.seatId === 'seat-1').map(routeOf)
+    assert.deepEqual(seatOne, ['prov/m2', 'prov/m1'], 'agent route first, then the configured fallback')
+    const switchRecord = result.run.fallbacks[0]
+    assert.ok(switchRecord !== undefined, 'the retry must be recorded as a fallback switch')
+    assert.equal(switchRecord.seatId, 'seat-1')
+    assert.equal(`${switchRecord.from.provider}/${switchRecord.from.model}`, 'prov/m2')
+    assert.equal(`${switchRecord.to.provider}/${switchRecord.to.model}`, 'prov/m1')
+    const sessions = result.run.seats[0].sessions
+    assert.equal(sessions.length, 2)
+    assert.equal(sessions[0].route.model, 'm2')
+    assert.equal(sessions[0].stopReason, 'error')
+    assert.equal(sessions[1].route.model, 'm1')
+    assert.equal(sessions[1].stopReason, 'completed')
   } finally {
     await cleanup()
   }

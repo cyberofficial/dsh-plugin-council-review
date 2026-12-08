@@ -265,3 +265,19 @@ test('collectUnresolvedFindings sorts by severity and attributes multiple seats'
   assert.equal(collectUnresolvedFindings({}).length, 0)
   assert.equal(collectUnresolvedFindings({ rounds: [] }).length, 0)
 })
+
+test('section 4 header is Agent and roster rows show the custom agent display name', () => {
+  const customSeats = COUNCIL_SEATS.map(seat => (
+    seat.id === 'seat-1'
+      ? { ...seat, name: 'Privacy Reviewer', area: 'Privacy Reviewer' }
+      : seat
+  ))
+  const report = buildReport({
+    run: { ...RUN, council: { ...RUN.council, seats: customSeats }, seats: customSeats },
+  })
+  assert.match(report, /\| Seat \| Agent \| Weight \| Model \|/)
+  assert.match(report, /seat-1 \| Privacy Reviewer \| 1 \| deepseek\/rev-model/)
+  // Default agents keep the old area label in the Agent column.
+  assert.match(report, /seat-2 \| compatibility \| 1 \| deepseek\/rev-model/)
+  assert.match(report, /seat-3 \| security \| 2 \| deepseek\/sec-model/)
+})

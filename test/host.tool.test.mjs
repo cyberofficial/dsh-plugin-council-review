@@ -151,6 +151,9 @@ test('apply registers council_review and the four exact API routes', async () =>
     const fallback = ctx.toolDefinition.output.render({}, {})
     assert.deepEqual(fallback, [{ type: 'text', text: 'Council Review produced no report.' }])
     assert.equal(TOOL_PARAMETERS.properties.council_size.type, 'integer')
+    // Seat-agent selection is part of the model-facing contract.
+    assert.equal(TOOL_PARAMETERS.properties.agents.type, 'array')
+    assert.deepEqual(TOOL_PARAMETERS.properties.agents.items, { type: 'string' })
   } finally {
     await cleanup()
   }
@@ -437,6 +440,95 @@ test('securitySeatRequired:false seats an odd all-weight-1 council and reports i
     assert.ok(!roles.includes('security'), 'no security child may be activated when the seat is disabled')
     assert.equal(roles.filter(role => role === 'reviewer').length >= 3, true)
     assert.match(value.report, /security seat disabled, every seat weighs 1/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+
+test('seat agents: a bad roster or selection rejects the call before any activation', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const exec = { agent: fakeAgent(), signal: new AbortController().signal }
+
+    // 1. Every shipped agent disabled: the council cannot be seated.
+    const noAgents = defaultSettings()
+    noAgents.agents = {
+      defaults: Object.fromEntries(Object.keys(noAgents.agents.defaults).map(id => [id, false])),
+      custom: [],
+    }
+    const empty = makeCtx()
+    await apply(empty.ctx, { home, settings: noAgents })
+    await assert.rejects(
+      empty.ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o' }, exec),
+      /E_NO_AGENTS/,
+    )
+    assert.equal(empty.calls.length, 0, 'no child may start without an enabled agent')
+
+    // 2. A selected id that is not enabled is named in the rejection.
+    const unknown = makeCtx()
+    await apply(unknown.ctx, { home })
+    await assert.rejects(
+      unknown.ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o', agents: ['ghost-agent'] }, exec),
+      /E_UNKNOWN_AGENT: agent "ghost-agent"/,
+    )
+    assert.equal(unknown.calls.length, 0)
+
+    // 3. A custom agent whose model does not exist fails naming the agent.
+    const badModel = defaultSettings()
+    badModel.agents.custom = [{
+      id: 'perf-review',
+      name: 'Perf Reviewer',
+      brief: 'hot paths',
+      model: { provider: 'prov', model: 'ghost-model' },
+      enabled: true,
+    }]
+    const unknownModel = makeCtx()
+    await apply(unknownModel.ctx, { home, settings: badModel })
+    await assert.rejects(
+      unknownModel.ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o' }, exec),
+      /agent "perf-review".*UNKNOWN_MODEL/,
+    )
+    assert.equal(unknownModel.calls.length, 0)
+
+    // 4. A configured agent route is admin configuration: a narrower session
+    //    policy must NOT make it UNAUTHORIZED_ROUTE (models.js authorizes it).
+    const authorized = defaultSettings()
+    authorized.agents.custom = [{
+      id: 'perf-review',
+      name: 'Perf Reviewer',
+      brief: 'hot paths',
+      model: { provider: 'prov', model: 'm2' },
+      enabled: true,
+    }]
+    const allowed = makeCtx({ sessionRoutes: [{ provider: 'prov', model: 'm1' }] })
+    await apply(allowed.ctx, { home, settings: authorized })
+    const value = await allowed.ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, agents: ['perf-review'] },
+      exec,
+    )
+    assert.equal(value.status, 'approved')
+    assert.ok(allowed.calls.some(call => call.agentOptions.model === 'm2'), 'the agent route must reach the activation')
+
+    // 5. A programmatic agent model outside the session route policy is rejected
+    //    with UNAUTHORIZED_ROUTE naming the agent. (The validated settings schema
+    //    only allows boolean default toggles; config.settings is passed as-is, so
+    //    this guards the resolveAgentModels error contract.)
+    const unauthorized = defaultSettings()
+    unauthorized.agents = {
+      defaults: {
+        ...Object.fromEntries(Object.keys(defaultSettings().agents.defaults).map(id => [id, true])),
+        compatibility: { enabled: true, model: { provider: 'prov', model: 'm2' } },
+      },
+      custom: [],
+    }
+    const denied = makeCtx({ sessionRoutes: [{ provider: 'prov', model: 'm1' }] })
+    await apply(denied.ctx, { home, settings: unauthorized })
+    await assert.rejects(
+      denied.ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o' }, exec),
+      /agent "compatibility".*UNAUTHORIZED_ROUTE/,
+    )
+    assert.equal(denied.calls.length, 0)
   } finally {
     await cleanup()
   }

@@ -28,6 +28,7 @@ user wants you to simply execute.
   "diff": "--- a/... optional unified diff when reviewing a code change",
   "mode": "auto",
   "council_size": 3,
+  "agents": ["correctness", "compatibility"],
   "focus": "optional extra focus for every seat",
   "directory": "/abs/path/to/the/repo-or-folder-under-review",
   "authorized_paths": ["only when the user explicitly authorizes worker edits"]
@@ -42,6 +43,14 @@ user wants you to simply execute.
   ceiling 7, minimum 3). Leave it out to let the plugin choose. Normally one
   security seat carries double weight; a deployment can disable it, and then every
   seat weighs 1 while the seat count stays odd.
+- `agents`: optional ordered list of seat-agent ids to seat on this council. Omit it
+  to seat every enabled agent; an unknown or disabled id fails the call before any
+  child starts. The roster is configured in **Settings → Council Review → Agents**:
+  the seven shipped agents (`correctness`, `compatibility`, `tests`, `maintenance`,
+  `performance`, `api-design`, `data-handling`) can be switched off, and custom
+  agents can be added with their own name, focus brief and optional model. A custom
+  agent's own model outranks the inherited reviewer route; an explicit
+  `models.reviewer` outranks both.
 - `diff`: include the supplied unified diff for code review. The default is a
   read-only review that returns a patch; file edits happen only when the user
   authorizes paths and asks for apply mode.
@@ -104,6 +113,6 @@ seats, votes, timeline, the report, and a Cancel action.
 - If the user wants the same council again after they change the material, call
   `council_review` again with the new revision; do not argue with the previous
   report.
-- The user can also start a run without you: `/council <proposal or question>`
-  with optional flags `--mode`, `--seats`, `--rounds`, `--paths`, `--focus`,
-  `--outcome`.
+- While a seat is still working, the **Council Room** marks it `live` and can open
+  its in-flight read-only transcript. Do not describe a seat's results before the
+  run reports them.

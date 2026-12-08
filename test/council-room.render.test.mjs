@@ -102,7 +102,13 @@ function installFetch(window) {
         ],
       },
       { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'failed', model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
-      { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'voted', model: { display: 'acme/model-flash', inherited: true }, sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-3', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: now, available: true }] },
+      {
+        seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'reviewing',
+        model: { display: 'acme/model-flash', inherited: true },
+        // A live record exists while the child is still working: endedAt null,
+        // live true, status running — the Council Room must auto-open this chat.
+        sessions: [{ round: 1, revisionId: 'rev-1', childSessionId: 'child-3', parentSessionId: 'session-render', mode: 'continuable', startedAt: now, endedAt: null, available: true, route: { provider: 'acme', model: 'model-flash' }, live: true, status: 'running' }],
+      },
     ],
     voteRounds: [{
       round: 1,
@@ -184,17 +190,23 @@ function loadBundle(window, React, ReactDOM) {
 function createClientCtx() {
   const registrations = []
   const listeners = new Map()
+  // The native right sidebar is where a seat transcript actually opens; record
+  // every call so the click-to-open behaviour is assertable.
+  const sidebarCalls = []
+  const sidebarRight = {
+    openResource(address, options) { sidebarCalls.push({ address, options }) },
+  }
   const ctx = {
     effect(fn) { return fn() },
     inject(_names, cb) { return cb() },
     on(name, listener) { listeners.set(name, listener); return () => {} },
-    get() { return undefined },
+    get(name) { return name === 'sidebarRight' ? sidebarRight : undefined },
     slots: {
       inject(_name, cb) { return cb() },
       register(options, component) { registrations.push({ options, component }); return () => {} },
     },
   }
-  return { ctx, registrations, listeners }
+  return { ctx, registrations, listeners, sidebarCalls }
 }
 
 /** Mount a component into a fresh jsdom root and return its unmount handle. */
@@ -228,7 +240,7 @@ test('bundle renders the Council Room, the tool row and the settings section wit
 
   try {
     const plugin = loadBundle(window, React, createRequire(realpathSync(join(deps, 'react-dom', 'index.js')))('react-dom'))
-    const { ctx, registrations, listeners } = createClientCtx()
+    const { ctx, registrations, listeners, sidebarCalls } = createClientCtx()
     plugin.apply(ctx)
     assert.ok(registrations.length >= 4, 'expected tool row, header action and settings surfaces')
     const names = registrations.map(entry => `${entry.options.name}${entry.options.key ? '/' + entry.options.key : ''}${entry.options.id ? '#' + entry.options.id : ''}`)
@@ -292,6 +304,38 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     // 2c. Background pill and the N/M active-councils counter render.
     assert.match(roomText, /background/u)
     assert.match(roomText, /1\/64 active/u)
+    // 2d. A working seat advertises a live transcript, and clicking it opens that
+    // live child session in the native right sidebar (not just the panel).
+    const seatCards = [...room.querySelectorAll('.dshCouncilSeat')]
+    const liveSeat = seatCards[2]
+    assert.match(liveSeat.textContent, /reviewing · live/u, 'a working seat must show "reviewing · live" in its meta line')
+    assert.match(liveSeat.textContent, /live/u, 'a working seat must render a live pill')
+    liveSeat.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const side = room.querySelector('.dshCouncilSide')
+    assert.ok(side !== null, 'the seat history panel must render')
+    assert.match(side.textContent, /live/u, 'the seat history panel must show the live pill')
+    assert.match(side.textContent, /Open chat in side panel/u, 'the explicit opener stays enabled while live')
+    assert.equal(sidebarCalls.length, 1, 'clicking a live seat must auto-open its native chat exactly once')
+    assert.match(sidebarCalls[0].address, /^dsh-resource:\/\/subagentchat\/session\/child-3\?/u, 'the live child session must be the one opened')
+    assert.match(sidebarCalls[0].address, /parent=session-render/u, 'the address must carry the parent session')
+    assert.match(sidebarCalls[0].address, /mode=continuable/u, 'the address must carry the depth mode')
+    // The room re-renders on the run poll; the ref guard must not reopen the chat.
+    await new Promise(resolve => setTimeout(resolve, 2300))
+    assert.equal(sidebarCalls.length, 1, 'a 2s poll re-render must not reopen the same live chat')
+    // 2e. A finished seat keeps the two-step flow and selects the LATEST attempt
+    // of its round (child-1b), never the superseded first attempt (child-1).
+    seatCards[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(sidebarCalls.length, 1, 'a finished seat must not auto-open its chat')
+    assert.match(room.textContent, /Child session child-1b/u, 'the latest attempt of the round must be selected')
+    assert.doesNotMatch(room.textContent, /Child session child-1(?![b])/u, 'the superseded first attempt must not be selected')
+    const openChatButton = [...room.querySelectorAll('button')].find(element => /Open chat in side panel/u.test(element.textContent || ''))
+    assert.ok(openChatButton !== undefined, 'the finished seat keeps its explicit opener')
+    openChatButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(sidebarCalls.length, 2, 'the explicit opener must still open the finished attempt')
+    assert.match(sidebarCalls[1].address, /session\/child-1b\?/u, 'the explicit opener must open the latest attempt')
     header.root.unmount()
 
     // 4. Tool row renders with its Open Council Room action.

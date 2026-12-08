@@ -4,7 +4,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,7 +14,7 @@ import {
 } from '../lib/host/routes.js'
 import { DEFAULT_PROMPTS } from '../lib/engine/prompts.js'
 import { newRunId, writeRun } from '../lib/host/run-store.js'
-import { defaultSettings } from '../lib/host/settings-store.js'
+import { defaultSettings, loadSettings } from '../lib/host/settings-store.js'
 
 /** Fresh isolated DSH home per test. */
 async function makeHome() {
@@ -128,9 +128,20 @@ test('GET /config returns config, defaults, catalog, allowedRoutes and promptPla
     )
     assert.equal(response.status, 200)
     const body = await response.json()
-    assert.deepEqual(Object.keys(body).sort(), ['activeCouncils', 'allowedRoutes', 'catalog', 'config', 'defaults', 'maxConcurrentCouncils', 'promptPlaceholders'])
+    assert.deepEqual(Object.keys(body).sort(), ['activeCouncils', 'allowedRoutes', 'catalog', 'config', 'defaultAgents', 'defaults', 'maxConcurrentCouncils', 'promptPlaceholders'])
     assert.deepEqual(body.config, defaultSettings())
     assert.deepEqual(body.defaults, { ...defaultSettings(), prompts: DEFAULT_PROMPTS }, 'defaults must ship the prompt text the editor shows')
+    // Shipped seat-agent catalogue for the settings roster editor.
+    assert.deepEqual(body.defaultAgents.map(agent => agent.id), [
+      'correctness', 'compatibility', 'tests', 'maintenance', 'performance', 'api-design', 'data-handling',
+    ])
+    for (const agent of body.defaultAgents) {
+      assert.deepEqual(Object.keys(agent).sort(), ['brief', 'id', 'name'])
+      assert.equal(typeof agent.name, 'string')
+      assert.equal(agent.brief.length > 0, true)
+    }
+    assert.deepEqual(body.config.agents.defaults, Object.fromEntries(body.defaultAgents.map(agent => [agent.id, true])))
+    assert.deepEqual(body.config.agents.custom, [])
     assert.deepEqual(body.catalog, CATALOG)
     assert.equal(body.allowedRoutes, null)
     assert.equal(body.activeCouncils, 0)
@@ -285,6 +296,101 @@ test('unknown route or unsupported method is a JSON 404/405', async () => {
     assert.equal(typeof (await unknown.json()).error, 'string')
     const badMethod = await call(handler, ROUTE_PATHS.runs, { method: 'POST', body: '{}' })
     assert.equal(badMethod.status, 404)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('seat-agent settings validate defaults toggles and the custom roster', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const handler = request => handleApiRequest(request, { home })
+    const post = (config) => call(handler, ROUTE_PATHS.config, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config }),
+    })
+    const postErrorPaths = async (config) => {
+      const response = await post(config)
+      assert.equal(response.status, 400, `expected a 400 for ${JSON.stringify(config)}`)
+      const body = await response.json()
+      return { paths: Array.isArray(body.fields) ? body.fields.map(field => field.path) : [], body }
+    }
+
+    // 1. A valid roster: toggle one default off, add one custom agent with a model.
+    const ok = await post({
+      agents: {
+        defaults: { performance: false },
+        custom: [{
+          id: 'perf-review',
+          name: 'Perf Reviewer',
+          brief: 'look for hot paths',
+          model: { provider: 'prov', model: 'm2' },
+          enabled: true,
+        }],
+      },
+    })
+    assert.equal(ok.status, 200)
+    const saved = (await ok.json()).config
+    assert.equal(saved.agents.defaults.performance, false)
+    assert.equal(saved.agents.defaults.correctness, true)
+    assert.deepEqual(saved.agents.custom, [{
+      id: 'perf-review',
+      name: 'Perf Reviewer',
+      brief: 'look for hot paths',
+      model: { provider: 'prov', model: 'm2' },
+      enabled: true,
+    }])
+
+    // 2. A legacy document without `agents` normalizes to all defaults + no custom.
+    await writeFile(join(home, 'council-review', 'settings.json'), JSON.stringify({ minSeats: 5, maxSeats: 7 }))
+    const legacy = await loadSettings({ home })
+    assert.equal(legacy.minSeats, 5)
+    assert.deepEqual(Object.keys(legacy.agents.defaults).sort(), [
+      'api-design', 'compatibility', 'correctness', 'data-handling', 'maintenance', 'performance', 'tests',
+    ])
+    for (const enabled of Object.values(legacy.agents.defaults)) assert.equal(enabled, true)
+    assert.deepEqual(legacy.agents.custom, [])
+
+    // 3. Rejections carry field paths the settings editor can map to the Agents tab.
+    const unknownDefault = await postErrorPaths({ agents: { defaults: { nope: true } } })
+    assert.ok(unknownDefault.paths.includes('agents.defaults.nope'))
+    const nonBooleanToggle = await postErrorPaths({ agents: { defaults: { tests: 'yes' } } })
+    assert.ok(nonBooleanToggle.paths.includes('agents.defaults.tests'))
+    const badShape = await postErrorPaths({ agents: { custom: 'not-an-array' } })
+    assert.ok(badShape.paths.includes('agents.custom'))
+    const badSlug = await postErrorPaths({ agents: { custom: [{ id: 'Bad Id', name: 'Bad', brief: 'b' }] } })
+    assert.ok(badSlug.paths.includes('agents.custom[0].id'))
+    const defaultIdCollision = await postErrorPaths({ agents: { custom: [{ id: 'tests', name: 'My Tests', brief: 'b' }] } })
+    assert.ok(defaultIdCollision.paths.includes('agents.custom[0].id'))
+    const duplicateId = await postErrorPaths({
+      agents: {
+        custom: [
+          { id: 'dup', name: 'One', brief: 'b' },
+          { id: 'dup', name: 'Two', brief: 'b' },
+        ],
+      },
+    })
+    assert.ok(duplicateId.paths.includes('agents.custom[1].id'))
+    const duplicateName = await postErrorPaths({
+      agents: {
+        custom: [
+          { id: 'one', name: 'Same Name', brief: 'b' },
+          { id: 'two', name: 'same name', brief: 'b' },
+        ],
+      },
+    })
+    assert.ok(duplicateName.paths.includes('agents.custom[1].name'))
+    const tooMany = await postErrorPaths({
+      agents: {
+        custom: Array.from({ length: 33 }, (_, index) => ({ id: `agent-${index}`, name: `Agent ${index}`, brief: 'b' })),
+      },
+    })
+    assert.ok(tooMany.paths.includes('agents.custom'))
+    const badEnabled = await postErrorPaths({ agents: { custom: [{ id: 'x', name: 'X', brief: 'b', enabled: 'yes' }] } })
+    assert.ok(badEnabled.paths.includes('agents.custom[0].enabled'))
+    const badModel = await postErrorPaths({ agents: { custom: [{ id: 'x', name: 'X', brief: 'b', model: { provider: '', model: 'm1' } }] } })
+    assert.ok(badModel.paths.includes('agents.custom[0].model.provider'))
   } finally {
     await cleanup()
   }

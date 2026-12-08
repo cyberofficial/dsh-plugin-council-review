@@ -95,8 +95,9 @@ served bundle is stale.
   it as each child's `cwd`, and renders it into the child prompts.
 - **HTTP routes** (`/config`, `/runs`, `/progress`, `/cancel`) and the persisted
   run store are shared by the tool and the browser halves. On activation the host
-  finalizes runs a previous process left mid-flight as `cancelled`, so the room
-  never shows a spinner that can never finish.
+  finalizes runs a previous process left mid-flight as `cancelled` and closes every
+  seat/desk session record still marked live, so the room never shows a spinner or a
+  live pill that can never finish.
 
 ## Host lifecycle
 
@@ -174,7 +175,7 @@ Each review seat is a real child session, not an in-process function call:
 
   ```js
   { round, revisionId, childSessionId, parentSessionId, mode: 'continuable',
-    startedAt, endedAt, available }
+    startedAt, endedAt, route?, stopReason?, live?, status?, available }
   ```
 
   `parentSessionId` is the calling session; the browser uses the pair with the
@@ -188,6 +189,64 @@ Each review seat is a real child session, not an in-process function call:
   the denominator).
 - The run models are captured once at run start. A later model change in the
   parent session does not alter the run.
+
+## Live seat sessions
+
+A seat records its child session as soon as DSH starts the activation, not only
+after it settles, so the room can open the transcript of a reviewer that is still
+working.
+
+- `runStep` calls its `onAttemptStart` observer — before it awaits the child — and
+  the run pushes a session record for that seat (or for the compiler/worker desk)
+  with `endedAt: null`, `live: true` and `status: 'running'`.
+- The compiler and worker desks set their own `status: 'running'` for the whole
+  step, so a desk card is never idle while its child works.
+- When the attempt settles, the same record is closed in place, identified by
+  `childSessionId`: `endedAt` and `stopReason` are set, `live` becomes `false` and
+  `status` `'done'`. A settled seat has exactly one record per attempt; no
+  duplicate is appended.
+- Any record still marked live when the run reaches a terminal status is swept at
+  `finishedAt` by `closeLiveSessions` (`stopReason: 'aborted'` when unknown), which
+  covers approval, round limit, no progress, blocked, cancellation and early
+  returns.
+- `finalizeInterruptedRuns` (startup) finalizes runs a previous process left in a
+  live status as `cancelled` and applies the same sweep before writing the record,
+  so a restart never leaves a phantom live seat or desk.
+- In the room, `live === true` is the only liveness signal: the seat card renders a
+  `live` pill and `reviewing · live`, and opening that seat opens the native
+  read-only subagent transcript, which follows the child while it works. The desk
+  history shows the same pill.
+
+## Seat-agent roster pipeline
+
+With 0.9.0 the reviewer seats come from a configurable roster:
+
+1. **Settings.** `settings.agents = { defaults: { <shipped id>: boolean }, custom:
+   [{ id, name, brief, enabled, model|null }] }`, validated by
+   `lib/host/settings-store.js#validateAgentsBlock` (slug ids in one namespace with
+   the shipped ids, unique names, brief length, at most 32 custom agents).
+2. **Roster.** `lib/host/run.js#rosterInput` adapts the block (boolean toggles become
+   `{ enabled }` entries) and `lib/engine/council.js#resolveAgentRoster` builds the
+   ordered roster: enabled custom agents first in list order, then the seven enabled
+   default agents (`correctness`, `compatibility`, `tests`, `maintenance`,
+   `performance`, `api-design`, `data-handling`). Each entry is
+   `{ agentId, name, brief, model|null }`; `security` is never an agent.
+3. **Run start.** `resolveCouncilAgents` resolves the roster, the optional ordered
+   `args.agents` selection (`E_NO_AGENTS` / `E_UNKNOWN_AGENT`) and every per-agent
+   model route with `resolveAgentModels` (same catalog + `allowedRoutes` rules as
+   role models). All of it happens before the run document exists, so a bad roster,
+   an unknown agent or an unauthorized per-agent route fails the call/start instead
+   of leaving a blocked run.
+4. **Planning.** `planCouncil` seats the odd council from that roster (agents win
+   over the legacy `areas` pool) and cycles the roster when the council is larger;
+   each regular seat carries `agentId` and `name`.
+5. **Routing.** `seatRouteFor` picks the activation route: an explicit per-run
+   `models.reviewer` (`run.explicitReviewerRoute`) wins, else the seat agent's own
+   model (`models.agents[agentId]`), else the reviewer role route. The security seat
+   always uses the security role route.
+6. **Activation.** `runStep` receives that route as `primaryRoute` and passes it as
+   the activation's explicit `agentOptions`, so a custom agent's model actually
+   serves its seat; the fallback chain follows the same primary route.
 
 ## Persistence
 
@@ -242,8 +301,8 @@ by the harness. The module's plugin object is `{ name, inject: ['slots'], apply 
 
 | Part | Registers |
 | --- | --- |
-| `10-room.js` | `tool.call.toolview` keyed `council_review` (status pill, round, tally, **Open Council Room**); `conversation.session.header.utilities` with id `council-review-room-button` (button **Council Room**); the full-screen room layer (bench with the complete lead plan and a collapse/expand toggle, the complete proposal/revision text with the same toggle, seat grid, compiler + worker desks, round indicator, per-seat models/statuses, weighted tally with the security seat at weight 2); the narrow list view (`role="list"`, arrow keys, `<= 1100px`); and the read-only seat/desk history with a per-seat round switcher. |
-| `20-settings.js` | `settings.section` (id `council-review`, order 27, label `Council Review`) plus `settings.section.icon`; the full settings form. |
+| `10-room.js` | `tool.call.toolview` keyed `council_review` (status pill, round, tally, **Open Council Room**); `conversation.session.header.utilities` with id `council-review-room-button` (button **Council Room**); the full-screen room layer (bench with the complete lead plan and a collapse/expand toggle, the complete proposal/revision text with the same toggle, seat grid, compiler + worker desks, round indicator, per-seat models/statuses, weighted tally with the security seat at weight 2); the narrow list view (`role="list"`, arrow keys, `<= 1100px`); and the read-only seat/desk history with a per-seat round switcher. A seat with a live session record shows a `live` pill and opens its in-flight transcript. |
+| `20-settings.js` | `settings.section` (id `council-review`, order 27, label `Council Review`) plus `settings.section.icon`; the five-tab settings form (General / Agents / Models / Runtime / Prompts) with the seat-agent roster editor. |
 
 The room layer is portaled to `document.body` and offsets its right edge by the
 measured right-sidebar width, so opening the native subagent chat for a seat
@@ -263,6 +322,18 @@ comes from the host payload; nothing is hardcoded except the threshold fallback.
 Narrow screens (`<= 1100px`) switch to a keyboard-navigable `role="list"` view
 with `aria-live` phase/round announcements, and `prefers-reduced-motion`
 disables the CSS transitions.
+
+The settings panel is a `role="tablist"` of five tabs — **General**, **Agents**,
+**Models**, **Runtime**, **Prompts** — with arrow/Home/End keyboard navigation.
+Every tab panel stays mounted and only the inactive ones carry `hidden`, so
+switching tabs preserves unsaved edits. A tab that owns a validation error renders
+a dot with that tab's problem count; error keys map to tabs by prefix (`agents*` →
+Agents, `roleModels*`/`extraAllowedRoutes` → Models, `prompts*` → Prompts,
+`fallback*`/`background*` → Runtime, everything else → General). The **Agents** tab
+holds the roster editor: a toggle per shipped default agent plus custom agent cards
+(name, brief, enabled, model provider/model/reasoning-effort pickers that default
+to inherit, add/remove/reorder, capped at 32), fed by `GET /config`
+`defaultAgents`.
 
 ## Report
 

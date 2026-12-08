@@ -1,98 +1,32 @@
-# Council Review — independent verification (task-7)
+# Council Review 0.9.0 — independent verification
 
-Verifier: teammate `verify`. Scope: cross-cutting tests only — `test/integration.council.test.mjs`,
-`test/integration.models.test.mjs`, `test/plugin-load.test.mjs`, `test/client.load.test.mjs`.
-Method: **mock models only** — every child activation is a scripted fake; no provider package is
-imported, no network call is made, and every store is isolated to a throwaway `$DSH_HOME`.
+Verifier: teammate `verifier` (wrote none of the 0.9.0 implementation). Repo:
+the plugin repository root, base `master @ 8b7b123` + uncommitted 0.9.0 work.
+All activations mocked (`ctx.subagents.startActivation` stubs, temp DSH home); no real model/network call.
+Verdict: **8/8 claims PASS**, 0 defects raised.
 
-## Commands and results
+| # | Claim | Result | Evidence |
+|---|---|---|---|
+| 1 | Full suite green (`npm test` = `check:build && node --test`) | **PASS** | `npm test` -> exit 0; `check:build` clean; `ℹ tests 170 / pass 170 / fail 0 / cancelled 0 / skipped 0`. Run includes the two new verifier test files below. |
+| 2 | Revision body containing `{{agentName}}` and `{{provider, model}}` renders verbatim; malformed syntax and unknown placeholders still throw | **PASS** | `node --test test/verify.0.9.0.test.mjs` -> 3/3 pass, case `claim 2 (independent)`: `buildReviewerPrompt` output `includes('{{agentName}}')` and `includes('{{provider, model}}')`; `renderTemplate('x {{bad-name}}')` throws `/placeholder syntax/`; `renderTemplate('x {{nope}}')` throws `/unknown prompt placeholder/`; unknown builder override throws. Existing `test/engine.prompts.test.mjs` case `a substituted value may contain braces without tripping the guard` passes in the same run. Code: `lib/engine/prompts.js:293-299` validates the TEMPLATE, not the output. |
+| 3 | Live seat chat records: live record while child pending; SAME record closed in place; cancelled run closes live records; `finalizeInterruptedRuns` closes them on a persisted cancelled run; compiler/worker `status: running` mid-step | **PASS** | Full-suite PASS of `test/host.run.test.mjs`: `a live seat session appears while the child works and is closed in place` (asserts `live === true`, `endedAt === null`, `childSessionId` set, then same object identity `sameChild[0] === live`, `live === false`, `status === 'done'`, `stopReason === 'completed'`); `compiler and worker desks are running and live while their child works` (asserts `compiler.status === 'running'` / `worker.status === 'running'` while gates held, one record per desk, `endedAt` set); `finalizeInterruptedRuns closes live seat and desk records on a cancelled run` (3 live records -> persisted `cancelled`, all `live:false`, `status:'done'`, `stopReason:'aborted'`); `cancellation mid-round disposes every activation and still returns a cancelled report` (no phantom live seat; persisted run clean). |
+| 4a | Disabling a default removes it from the seated roster, raw boolean AND `{enabled:false}` | **PASS** | New independent test `test/verify.0.9.0.test.mjs` case `claim 4a`: settings `{correctness:false, compatibility:{enabled:false}}` -> `run.agents.roster` = `['tests','maintenance','performance','api-design','data-handling']`; seats = `['tests','maintenance',undefined]`; correctness/compatibility absent from roster and seats; run approved via mock activations. |
+| 4b | Custom agent seated custom-first and its own model drives attempt 0's `agentOptions`, fallback DISABLED and ENABLED | **PASS** | New test case `claim 4b/4c` (fallback DISABLED): roster custom-first -> seats `['perf-review','correctness',undefined]`; seat-1 activation `agentOptions` = `prov/m3` (agent model), exactly one attempt (no fallback). Fallback ENABLED: `test/host.run.test.mjs` `an agent seat falls back to the configured route; the switch records the agent route` -> seat-1 routes `['prov/m2','prov/m1']`, fallback switch recorded `m2 -> m1`; `a custom seat agent model reaches attempt 0; other seats keep the reviewer route` -> `bySeat('seat-2') === ['prov/m2']`, other seats keep `prov/m1`. |
+| 4c | Precedence: `args.models.reviewer` > agent model > `settings.roleModels.reviewer` | **PASS** | New test case `claim 4b/4c`: with custom agent model `m3`, `roleModels.reviewer = m2`, inherited `m1`: run 1 (no explicit args) -> seat-1 `prov/m3`, seat-2 `prov/m2`, security `prov/m1` (agent beats roleModels, roleModels beats inherited); run 2 with `args.models.reviewer = {prov,m2}` -> seat-1 `prov/m2` (args beats agent `m3`). Matches `lib/host/run.js:453-471` (`explicitReviewerRoute`) and `docs/CONTRACTS.md` seat-model precedence. |
+| 4d | `agents:['unknown']` rejects naming it with zero activations; all-defaults-disabled rejects `E_NO_AGENTS`; unauthorized agent route rejects `UNAUTHORIZED_ROUTE` with zero activations | **PASS** | Full-suite PASS of `test/host.tool.test.mjs` `seat agents: a bad roster or selection rejects the call before any activation`: all defaults `false` -> `/E_NO_AGENTS/`, `calls.length === 0`; `agents:['ghost-agent']` -> `/E_UNKNOWN_AGENT: agent "ghost-agent"/`, `calls.length === 0`; programmatic agent model outside session policy -> `/agent "compatibility".*UNAUTHORIZED_ROUTE/`, `calls.length === 0`. |
+| 4e | `GET /config` ships `defaultAgents` (7 entries with id/name/brief); tool schema lists `agents` | **PASS** | Full-suite PASS of `test/host.routes.test.mjs` `GET /config returns config, defaults, catalog, allowedRoutes and promptPlaceholders` (asserts `body.defaultAgents` ids = the 7 shipped ids; each entry keys exactly `['brief','id','name']`; `config.agents.defaults` all true; `config.agents.custom` empty) and `test/host.tool.test.mjs` `apply registers council_review and the four exact API routes` (`TOOL_PARAMETERS.properties.agents.type === 'array'`, items string). Code: `lib/host/routes.js:128`. |
+| 5 | Settings schema: agents defaults/validation (dup id, dup name, >32, bad slug, unknown default key) and an OLD document without `agents` normalizes to all-defaults | **PASS** | Full-suite PASS of `test/host.routes.test.mjs` `seat-agent settings validate defaults toggles and the custom roster`: valid roster saved; old doc written as `{minSeats:5,maxSeats:7}` loads with all 7 defaults `true` and `custom: []`; rejects carry paths `agents.defaults.nope`, `agents.defaults.tests` (non-boolean), `agents.custom` (shape), `agents.custom[0].id` (bad slug `Bad Id` and default-id collision `tests`), `agents.custom[1].id` (dup id), `agents.custom[1].name` (dup name case-insensitive), `agents.custom` (>32 = 33 entries), `agents.custom[0].enabled`, `agents.custom[0].model.provider`. Code: `lib/host/settings-store.js:178-283`. |
+| 6 | Client: build check clean; live pill + click-to-open calls `openResource` with the `dsh-resource` subagentchat address; settings render all five tabs; Agents editor add/remove a custom agent and saved POST patch contains `agents` | **PASS** | `npm test` -> `node scripts/build-client.mjs --check` exit 0 (bundle matches `src/`). Full-suite PASS of `test/council-room.render.test.mjs` `bundle renders the Council Room, the tool row and the settings section without throwing`: live seat meta `/reviewing · live/`, live pill, click -> `sidebarCalls.length === 1` with `address` matching `^dsh-resource://subagentchat/session/child-3\?` (+`parent=session-render`, `mode=continuable`), poll re-render does not reopen. Full-suite PASS of `test/settings.agents.test.mjs` `Agents tab renders the roster editor and POSTs an agents patch` — extended by the verifier with an independent assertion: exactly 5 `[role="tab"]` in order general/agents/models/runtime/prompts and 5 `[role="tabpanel"]`; 7 default toggles; add agent mints `new-agent`, remove agent 2 drops the card; single POST patch with top-level key exactly `['agents']` containing `defaults.correctness === false` and one custom agent. |
+| 7 | Regression: no timeout/fallback/background behaviour changed; existing suites still pass | **PASS** | `node --test test/engine.fallback.test.mjs test/host.fallback.test.mjs test/host.background.test.mjs test/host.redelivery.test.mjs` -> `tests 36 / pass 36 / fail 0`. Full `npm test` -> 170/170 pass, including `plugin-load`, `integration.council`, `integration.models`, `cordis-mount`, `client.load`, `host.skill`. No pre-existing test was relaxed or deleted; verifier added 3 tests and one assertion (diff scope: `test/` only). |
+| 8 | Docs spot-check: README/CONTRACTS describe agents + live chat + 5 tabs consistently with code; `package.json` version 0.9.0 | **PASS** | `package.json:3` = `"version": "0.9.0"`. README: `five tabs` table General/Agents/Models/Runtime/Prompts (`README.md:274-280`); seat-agent section incl. custom-first roster, id/name/brief validation, per-agent model and precedence (`README.md:315-345`); live seat chat + compiler/worker running + seat history panel (`README.md:244-258`). CONTRACTS: settings `agents` block + validation rules (`docs/CONTRACTS.md:83-120`), RunDetail `agents: {roster, selected}` + `models.agents` (`:505-510`), live session records (`live:true`, `endedAt:null`, in-place close, cancel/restart sweep) (`:532-546`), seat-model precedence (`:549-553`), client `openResource('dsh-resource://subagentchat/session/...')` contract (`:557-567`). Checked against implementation (`lib/host/run.js:587-640`, `lib/engine/council.js:120-180`, `lib/host/routes.js:128`) — consistent. Note: docs-writer was still running at check time; this row reflects the tree at verification time. |
 
-```
-cd dsh-plugin-council-review
-npm test
-```
+## Defects
 
-Result on 2026-11-30 (final run): `check:build` PASS (`lib/client.js` up to date, 4 parts);
-`node --test` **95 tests, 95 pass, 0 fail, 0 skipped** in **12.4 s** (95 includes the Lead-added real-Cordis mount and room render regressions) (observed range 10–14 s;
-limit 120 s).
+None raised. No claim failed; no owner was asked to change `lib/**`, `src/**`, docs or version.
 
-Per-file counts (`node --test test/<file>`):
+## Verifier artifacts (write scope `test/` only)
 
-| File | Pass | Owner coverage |
-| --- | --- | --- |
-| test/client.load.test.mjs | 1 | bundle load, slots, tool-row render, room data path |
-| test/engine.council.test.mjs | 15 | vote math, council plan, progress |
-| test/engine.models.test.mjs | 14 | route helpers / validation / snapshot |
-| test/engine.prompts.test.mjs | 17 | prompt content + parsers |
-| test/engine.report.test.mjs | 15 | 9-section report |
-| test/host.routes.test.mjs | 6 | API route payloads |
-| test/host.run.test.mjs | 8 | orchestrator invariants |
-| test/host.tool.test.mjs | 8 | tool execute + pre-activation validation |
-| test/integration.council.test.mjs | 4 | full runs through `tool.execute` |
-| test/integration.models.test.mjs | 1 | model routing through `tool.execute` |
-| test/plugin-load.test.mjs | 1 | `apply(ctx)` surface + `/config` settings |
-
-Zero real calls: `grep -rn "import .*@deepseek\|https\?://" test/*.test.mjs` → no provider imports and
-no non-localhost URLs. Harnesses stub `ctx.subagents.startActivation`; `fetch` is only replaced by a
-fake `Response` producer inside the client test.
-
-## Hard-requirement checklist
-
-Status legend: **PASS** = asserted by the named test and green in the final run.
-
-| # | Requirement | Status | Evidence |
-| --- | --- | --- | --- |
-| 1 | Approval lock is exactly `approvedWeight*4 > totalWeight*3` | PASS | engine.council `assertLock`/tally cases; integration.council round tallies (`round-1 3/4` false, `round-2 4/4` true) |
-| 2 | Exactly 75% is NOT approved | PASS | engine.council "exactly 75% never approves across council sizes"; integration.council asserts `tally.approved === false` at 3 of 4 weight |
-| 3 | Security seat: exactly one, weight 2, total weight 4 for 3 seats | PASS | engine.council planCouncil cases; integration.council `council.seats` (one `kind:'security'`, weight 2, sum 4, threshold 0.75) |
-| 4 | 3 reviewers / total weight 4: 3 approve fails, 4 passes | PASS | engine.council explicit case; integration.council round-1 3/4 → changes-requested, round-2 4/4 → approved |
-| 5 | Failed reviewer keeps denominator weight (missing vote ≠ shrink) | PASS | integration.council "failed reviewer keeps its seat weight": `totalWeight 4`, `missingWeight 1`, `approvedWeight 3`, seat `status:'failed'`; engine.council missing-invalid case |
-| 6 | Stale (old revision) and duplicate votes ignored | PASS | engine.council "invalid, stale, duplicate, and unknown-seat votes are ignored but tracked"; host.run tests; integration.council round 2 votes only on `rev-2` (`voteRounds[].revisionId` distinct, round-1 votes not reused) |
-| 7 | Odd council size inside min 3 / max 7 (default ceiling 7) | PASS | engine.council size bounds/odd cases; plugin-load `/config` defaults `minSeats 3`, `maxSeats 7`; integration.council planned size 3 is odd |
-| 8 | Round limit default 3; round-limit ends with a report | PASS | integration.council "default round limit": `rounds === 3`, `status 'round-limit'`, 3 persisted vote rounds, report matches /round-limit/; plugin-load defaults `maxRounds 3` |
-| 9 | Cancellation aborts the run, disposes children, returns a cancelled report | PASS | integration.council "cancellation": `status 'cancelled'`, report matches /cancel/, every started activation `disposed === true` |
-| 10 | Default code review is read-only (returns a patch; no file edits) | PASS | integration.council: `codeMode 'patch'`, empty `authorizedPaths`, worker prompt requests a patch, run returns `worker.patch` diff; no `appliedPaths`; `defaults.codeReviewDefault 'patch'` |
-| 11 | Models: all 5 roles inherit the calling session's active route | PASS | integration.models inheritance: run record `models.lead/reviewer/security/compiler/worker` = parent route; `models.inherited === true`; every activation `agentOptions` carries it |
-| 12 | Models: per-role catalog override changes only that role | PASS | integration.models override: `models.reviewer = other/alt-1 (max)`, other four stay `mock/parent-1`, `models.inherited false` |
-| 13 | Models: catalog-present but unauthorized route rejected BEFORE activation | PASS | integration.models: filter reviewer→`mock/reviewer-x` over an allowlist that omits it → rejection naming role+provider+model, `activations.length === 0` |
-| 14 | Models: unknown provider/model/effort rejected, message names role+provider+model | PASS | integration.models three negative cases (message matches `/nope/`, `/ghost/`, `/max/` and the role) with zero activations |
-| 15 | Parent model change mid-run does not change captured run models | PASS | integration.models: parent route mutated after the first activation; persisted run models and later activations keep the captured route |
-| 16 | `apply(ctx)` registers exactly one `council_review` tool + API routes | PASS | plugin-load: one `tools.register`; routes exactly under `/api/plugins/dsh-plugin-council-review` for `/config` (GET+POST), `/runs`, `/progress`; no path params; `requestBody:'buffered'`; `apply` summary `{tool:true, routes:3}` |
-| 17 | Tool schema rejects missing proposal/outcome; provider+model pairing enforced | PASS | plugin-load: `required:['proposal','outcome']`, closed object, each role route `required:['provider','model']`, `additionalProperties:false`; integration.models pairing rejections |
-| 18 | `lib/client.js` builds from parts and loads via `window.__ModuleLoader__` | PASS | client.load: `build-client --check` exit 0; captured module id; factory requires only `react`/`react-dom`; plugin `inject === ['slots']`; no import/export tokens; parts 00/10/20/90 present |
-| 19 | Client registers tool row, header action, settings section + icon | PASS | client.load: `tool.call.toolview` key `council_review` with `inject(sessionId)` + component function; `conversation.session.header.utilities` id `council-review-room-button` with `inject`; `settings.section` id `council-review` order 27; `settings.section.icon`; styles injected through `ctx.effect` and disposed |
-| 20 | Tool row renders from a completed tool block and consumes the room API | PASS | client.load: real-React `renderToStaticMarkup` output contains proposal text + "Open Council Room"; jsdom mount effect fetches `<base>/runs?…` from the fake `fetch` and renders the returned run summary (`approved · round 2`) |
-| 21 | Client and host agree on the API base | PASS | client.load asserts `plugin.ROUTE_BASE === '/api/plugins/dsh-plugin-council-review'`, matching the host route paths (earlier contract `/plugins/.../api` delta resolved) |
-| 22 | Run report has status, revision, models, roster, round-by-round, changes, unresolved findings, recommendation, metadata | PASS | integration.council asserts all section patterns on the returned markdown + `status approved`; engine.report 15 cases |
-| 23 | Persisted run record reload gives identical seats/sessions/tally | PASS | integration.council: file record re-read equal; **GET `/runs?runId=`** payload `council`/`seats`/`voteRounds` deep-equal the persisted record |
-| 24 | Seat session addresses persisted per round (parent + child id, mode continuable) | PASS | integration.council: 3 seats × 2 round sessions, each `parentSessionId 'session-parent'`, non-empty `childSessionId`, `revisionId` per round, `mode 'continuable'` |
-| 25 | Settings defaults + editability; securityWeight bounded [2,3]; lock not configurable | PASS | plugin-load `/config`: defaults `minSeats 3, maxSeats 7, securityWeight 2, maxRounds 3, concurrency 3, defaultMode 'auto', codeReviewDefault 'patch', requireAuthorizedPaths true`; `POST /config` rejects `securityWeight 1` (400), accepts 2 and 3; no threshold/approval key in defaults |
-| 26 | Progress polling: strictly increasing seq, `afterSeq` returns only later events | PASS | integration.council: `GET /progress?runId=&afterSeq=0` events monotonic; `afterSeq=<last>` returns only later events |
-| 27 | Docs exist with install/usage content | PASS | `README.md` (289 lines), `docs/INSTALL.md` (126), `docs/DETAIL.md` (236), `docs/VOTES.md` (217), `docs/CONTRACTS.md`, `docs/RESEARCH-HOST.md`, `docs/RESEARCH-CLIENT.md`; README + INSTALL mention `council_review`; VOTES covers 75%/security |
-| 28 | Suite runs end to end under 120 s with zero real calls | PASS | `npm test` → 102/102 (mock-only, plus the real-Cordis mount and room render regressions); mock-only harnesses, no provider imports |
-
-## Defects found and resolved during verification
-
-1. **`lib/index.js:14` wrong import path** — `'../engine/prompts.js'` resolved outside `lib/`
-   (`ERR_MODULE_NOT_FOUND` from `plugin-load`). Reported to host; fixed to `'./engine/prompts.js'`.
-2. **`package.json` test script** — `node --test test/` is interpreted as a module path on Node
-   v24.22.2 (`Cannot find module '.../test'`). Reported to Lead; fixed to `node --test`.
-3. **Compiler prompt evidence** — the orchestrator initially passed compact vote summaries
-   (`findingsCount` only) to `buildCompilerPrompt`; the compiler could not preserve evidence or
-   minority findings. Host updated the call to pass full reviewer votes; integration.council now
-   proves every finding's evidence + seat attribution + the minority (approving) seat's finding are
-   present in the compiler prompt.
-
-## Gaps (not overclaimed)
-
-- **No live model or real DSH profile run**: by task design all models are mocked; provider
-  adapter/env differences (auth, quotas, real structured output) are out of this suite.
-- **No real-browser E2E**: the Council Room visuals (courtroom layout, modal transitions,
-  reduced-motion, keyboard list view) are verified structurally (slot registration, tool-row server
-  render, jsdom data-path mount), not by pixel/interaction testing. A user-run browser check is the
-  remaining confidence step.
-- **Route auth fence**: same-origin/browser authentication of `connection.fetch` routes is a DSH
-  runtime behavior; the stub context exercises handlers directly, not the fence.
-- **Hung-child cancellation**: cancellation is proven with an abort signal mid-round; a provider
-  child that ignores abort is outside the mock.
-- **Run retention (50)** and live-run cache eviction are not exercised end to end.
+- `test/verify.0.9.0.test.mjs` (new): claim 4a run-surface roster, claim 4b/4c custom-first model +
+  precedence (fallback disabled), claim 2 independent render guard.
+- `test/settings.agents.test.mjs` (updated): added the five-tabs/tabpanels assertion (claim 6).
+- `test/VERIFY.md` (this file).

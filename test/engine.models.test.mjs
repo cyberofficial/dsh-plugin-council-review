@@ -10,6 +10,7 @@ import {
   captureInheritedRoute,
   validateSelection,
   resolveRunModels,
+  resolveAgentModels,
   describeRoute,
   rotateReviewerSeats,
 } from '../lib/engine/models.js'
@@ -300,4 +301,64 @@ test('an explicit effort is accepted when the catalog has no effort metadata for
   })
   assert.equal(strict.ok, false)
   assert.equal(strict.code, 'UNKNOWN_EFFORT')
+})
+
+test('resolveAgentModels validates every non-null agent model and leaves null models to inherit', () => {
+  const agents = [
+    { agentId: 'correctness', name: 'Correctness', model: { provider: 'acme', model: 'model-pro', reasoningEffort: 'max' } },
+    { agentId: 'tests', name: 'Tests', model: null },
+    { agentId: 'performance', name: 'Performance', model: { provider: 'openai', model: 'gpt-x' } },
+  ]
+  const result = resolveAgentModels({ agents, catalog: CATALOG, allowedRoutes: ALLOWED, inherited: INHERITED })
+  assert.equal(result.ok, true)
+  assert.deepEqual(Object.keys(result.routes).sort(), ['correctness', 'performance'])
+  assert.deepEqual({ ...result.routes.correctness }, {
+    provider: 'acme', model: 'model-pro', reasoningEffort: 'max',
+  })
+  assert.deepEqual({ ...result.routes.performance }, { provider: 'openai', model: 'gpt-x' })
+  assert.equal(Object.isFrozen(result.routes), true)
+  assert.equal(Object.isFrozen(result.routes.correctness), true)
+  assert.deepEqual(resolveAgentModels({ agents: [] }), { ok: true, routes: {} })
+  assert.deepEqual(resolveAgentModels({ agents: [{ agentId: 'a', model: null }] }), { ok: true, routes: {} })
+  assert.deepEqual(resolveAgentModels({}), { ok: true, routes: {} })
+})
+
+test('resolveAgentModels reports agent-scoped route errors', () => {
+  const unauthorized = resolveAgentModels({
+    agents: [{ agentId: 'correctness', model: { provider: 'acme', model: 'model-pro' } }],
+    catalog: CATALOG,
+    allowedRoutes: [],
+    inherited: INHERITED,
+  })
+  assert.equal(unauthorized.ok, false)
+  assert.deepEqual(unauthorized.errors.map(error => [error.agentId, error.code]), [
+    ['correctness', 'UNAUTHORIZED_ROUTE'],
+  ])
+
+  const unknownModel = resolveAgentModels({
+    agents: [{ agentId: 'tests', model: { provider: 'acme', model: 'nope' } }],
+    catalog: CATALOG,
+    allowedRoutes: ALLOWED,
+    inherited: INHERITED,
+  })
+  assert.equal(unknownModel.ok, false)
+  assert.equal(unknownModel.errors[0].agentId, 'tests')
+  assert.equal(unknownModel.errors[0].code, 'UNKNOWN_MODEL')
+  assert.match(unknownModel.errors[0].message, /does not offer model/)
+
+  const multiple = resolveAgentModels({
+    agents: [
+      { agentId: 'a', model: { provider: 'nope', model: 'x' } },
+      { agentId: 'b', model: { provider: 'openai', model: 'gpt-x' } },
+      { agentId: 'c', model: { provider: 'acme', model: 'model-pro' } },
+    ],
+    catalog: CATALOG,
+    allowedRoutes: [{ provider: 'openai', model: 'gpt-x' }],
+    inherited: INHERITED,
+  })
+  assert.equal(multiple.ok, false)
+  assert.deepEqual(multiple.errors.map(error => [error.agentId, error.code]), [
+    ['a', 'UNKNOWN_PROVIDER'],
+    ['c', 'UNAUTHORIZED_ROUTE'],
+  ])
 })

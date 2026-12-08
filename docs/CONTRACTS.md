@@ -81,11 +81,50 @@ host before merging a patch. All fields are editable in Settings → Council Rev
   prompts: {
     lead: null, reviewer: null, security: null, compiler: null, worker: null,
   },
+  // Seat-agent roster: the reviewer seats are built from this roster (§3).
+  // `defaults` toggles the seven shipped agents by id (unknown ids are errors);
+  // `custom` is the ordered user roster — enabled custom agents are seated first.
+  agents: {
+    defaults: {
+      correctness: true, compatibility: true, tests: true, maintenance: true,
+      performance: true, 'api-design': true, 'data-handling': true,
+    },
+    custom: [
+      // { id: 'perf-hardening', name: 'Perf Hardening',
+      //   brief: 'focus text, 1..2000 chars', enabled: true, model: null },
+    ],
+  },
   // Explicit child-route allowlist used only when the host exposes no session policy.
   // Empty array = only the inherited active route plus roleModels entries.
   extraAllowedRoutes: [],
 }
 ```
+
+Seat-agent validation (host `lib/host/settings-store.js#validateAgentsBlock`):
+
+- `agents` must be an object whose only fields are `defaults` and `custom`; unknown
+  fields are errors. A document without the block normalizes to "every default
+  enabled, no custom agents".
+- `defaults` is keyed by shipped default agent id — `correctness`, `compatibility`,
+  `tests`, `maintenance`, `performance`, `api-design`, `data-handling`, in that
+  roster order — and each value is a boolean. Unknown default ids and non-boolean
+  values are errors; missing ids default to `true`.
+- `custom` is an array of at most **32** agents. Each entry is
+  `{ id, name, brief, enabled?, model? }`:
+  - `id` matches `^[a-z0-9][a-z0-9-]*$` and is unique across the shipped default ids
+    and the other custom ids (one namespace, so seat selection by id is unambiguous);
+  - `name` is 1–60 characters and unique case-insensitively among custom agents;
+  - `brief` is 1–2000 characters (the reviewer focus text);
+  - `enabled` is a boolean, default `true`;
+  - `model` is `null`/absent (inherit the reviewer route) or a route
+    `{ provider, model, reasoningEffort? }` with no other fields.
+- An invalid document is rejected as a whole and nothing is written; `GET /config`
+  also ships `defaultAgents: [{ id, name, brief }]` so the settings editor knows the
+  shipped catalogue.
+
+Model precedence for a regular seat: explicit per-run `models.reviewer` > the seat
+agent's own `model` > `settings.roleModels.reviewer` > the inherited route. The
+security seat is never an agent and always uses the security role route (§3/§6).
 
 The lock rule is fixed by the product spec and is NOT a setting:
 `approvedWeight * 4 > totalWeight * 3`, denominator = full assigned weight.
@@ -114,6 +153,12 @@ export function resolveRunModels({ inherited, overrides, settingsRoleModels, cat
 //  | { ok: false, errors: [{ role, code, message }] }
 // A role override falls back to the inherited route. Security falls back like reviewer.
 // The returned map is a frozen snapshot; the run never re-reads the parent afterwards.
+export function resolveAgentModels({ agents, catalog, allowedRoutes, inherited })
+// -> { ok: true, routes: { [agentId]: route } } | { ok: false, errors: [{ agentId, code, message }] }
+// Validates each seat agent's optional model with the same rules and error codes as
+// validateSelection(). An agent whose model is null/absent is omitted from the map and
+// inherits the reviewer route; a failure aborts the run start before any activation,
+// naming the agent id.
 export function describeRoute(route) // "provider/model (effort)" for reports
 export function rotateReviewerSeats(...)  // NOT used; seats are assigned by council.js
 ```
@@ -128,6 +173,9 @@ Rules:
   `ctx.llm.resolveModelInfo(provider, model)` — DSH's `listModels()` carries identity only.
   When a route exposes no effort metadata, an explicit effort is accepted and the provider
   arbitrates; only a *known* effort list can reject an unknown effort id.
+- A seat agent's own model (`agents.custom[].model`) rides the same validation and
+  authorization path as a role model (catalog presence + `allowedRoutes`, including
+  `UNAUTHORIZED_ROUTE`); `resolveAgentModels` is called once at run start.
 
 ## 3. `lib/engine/council.js` (pure, no ctx)
 
@@ -141,24 +189,51 @@ export const REVIEW_AREAS = [
   'performance', 'api-design', 'data-handling',
 ]
 
-export function planCouncil({ size, minSeats, maxSeats, securityWeight, areas })
+// Seat agents shipped with the plugin, exposed as a catalogue for the settings UI.
+// Security is NOT an agent: it is the one fixed privileged seat planned separately.
+export const DEFAULT_AGENTS = [
+  { id: 'correctness', name: 'Correctness', brief: '...' },
+  { id: 'compatibility', name: 'Compatibility', brief: '...' },
+  { id: 'tests', name: 'Tests', brief: '...' },
+  { id: 'maintenance', name: 'Maintenance', brief: '...' },
+  { id: 'performance', name: 'Performance', brief: '...' },
+  { id: 'api-design', name: 'Api Design', brief: '...' },
+  { id: 'data-handling', name: 'Data Handling', brief: '...' },
+]
+
+export function resolveAgentRoster({ defaults, custom })
+// -> [{ agentId, name, brief, model: route | null }]
+// Enabled CUSTOM agents first (list order), then enabled DEFAULT agents in the order
+// above. Unknown default keys are ignored, disabled entries are skipped, duplicate ids
+// are dropped. `brief` falls back to the shipped/per-agent focus hint.
+
+export function planCouncil({ size, minSeats, maxSeats, securityWeight, areas,
+                              securitySeatRequired, agents, selectedAgentIds })
 // size === 0/undefined -> size = clamp(default chosen by caller, min..max) evened to an odd number
+// `agents` (roster entries from resolveAgentRoster) wins over legacy `areas`: the regular
+// seat pool is the roster, optionally restricted/ordered by `selectedAgentIds` (every id
+// must be in the roster). When both are absent, the legacy `areas` pool is used.
 // -> {
 //   size, totalWeight,
 //   seats: [
-//     { id: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1,
+//     { id: 'seat-1', index: 1, role: 'correctness', area: 'correctness',
+//       name: 'correctness', agentId: 'correctness', weight: 1,
 //       kind: 'regular', brief: '...' },
-//     { id: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2,
-//       kind: 'security', brief: '...' },
+//     { id: 'seat-3', index: 3, role: 'security', area: 'security',
+//       name: 'security', weight: 2, kind: 'security', brief: '...' },
 //   ],
 //   securitySeatId: 'seat-3',
 // }
+// A custom agent seat uses its name as role/area/name and its roster id as agentId;
+// a default agent keeps the bare area key as its name (labels unchanged from before
+// agents). The roster is cycled when the council is larger than the pool.
 // `securitySeatRequired === false` seats resolvedSize regular seats (all weight 1)
 // and omits securitySeatId; totalWeight === size, which is odd.
 // Invariants: odd size, size >= minSeats, size <= maxSeats, exactly one security seat
 // (unless disabled), weights: exactly one seat with weight === securityWeight when
 // enabled, all others 1.
-// Throws RangeError with code-ish message on invalid size.
+// Throws RangeError with code-ish message on invalid size, and
+// E_NO_AGENTS / E_UNKNOWN_AGENT when the roster or the per-run selection is unusable.
 
 export function validateVote(vote)  // -> { ok: true, verdict: 'approve'|'reject' } | { ok: false, reason }
 // vote = { seatId, revisionId, verdict, findings?: [...], summary?: string }
@@ -193,8 +268,13 @@ export const DEFAULT_PROMPTS = {
   lead, reviewer, security, compiler, worker,   // strings, contain {{placeholders}}
 }
 export const PROMPT_PLACEHOLDERS = { lead: [...], reviewer: [...], security: [...], compiler: [...], worker: [...] }
+// reviewer AND security placeholders include `agentName` (the seat's display name: the
+// custom agent name, the default agent id, or the area for a legacy area seat).
 
 export function renderTemplate(template, values)   // replaces {{name}}; throws on unknown placeholder
+// Validates the TEMPLATE only. Substituted values may contain braces (a diff, a JSON
+// schema, or a plan that documents {{placeholders}}) — only the template's own
+// placeholders are checked, so a bracketed value never rejects a valid prompt.
 export function promptForRole(role, overrides)     // override ?? DEFAULT_PROMPTS[role]
 export function buildLeadPlanPrompt({ run })       // lead plans scope + council; returns prompt text
 export function buildReviewerPrompt({ seat, run, revision, round })
@@ -340,6 +420,11 @@ Tool parameters (JSON schema):
         compiler: routeSchema, worker: routeSchema,
       },
     },
+    agents: {
+      type: 'array', items: { type: 'string' },
+      description: 'Seat-agent ids from Settings to seat this council, in order. Omit to seat '
+        + 'every enabled agent; the security seat is always fixed.',
+    },
     authorized_paths: { type: 'array', items: { type: 'string' } },
     focus: { type: 'string' },
     run_id: { type: 'string', description: 'Continue/report an existing run (internal)' },
@@ -355,6 +440,14 @@ Tool parameters (JSON schema):
 - Requires `exec.agent`; throws without it.
 - Resolves + validates models BEFORE any child activation; failures are clear errors naming the
   role, provider, model, and the reason (unknown provider/model/effort vs unauthorized route).
+- Resolves the seat-agent roster, this run's `agents` selection and every per-agent route BEFORE
+  any child activation, and fails the call (foreground) or the start (background) instead of
+  leaving a blocked run behind. `args.agents` is an optional ordered id array (duplicates
+  dropped); errors are `E_BAD_AGENT_SELECTION` (not an array of non-empty id strings),
+  `E_NO_AGENTS` (empty roster or empty selection) and `E_UNKNOWN_AGENT` (id not in the enabled
+  roster); an unusable per-agent route is reported as
+  `agent "<id>" is not usable [CODE]: <message>`. An empty string/array never silently falls
+  back to "all agents".
 - Builds `run` state and calls `lib/host/run.js#runCouncil({ ctx, agent: exec.agent, args, config, signal: exec.signal, onEvent })`.
 - Returns `{ runId, status, rounds, report, summary }` where `report` is the markdown report
   and `summary` is a one-line status. `output.render(_args, value)` returns the markdown as text.
@@ -383,6 +476,7 @@ under the `/api` channel; nested ids travel as query/body, never as path segment
 ```
 GET  /config        -> { config,
                          defaults: { ...settingsDefaults, prompts: { <role>: shippedPromptText } },
+                         defaultAgents: [{ id, name, brief }],   // shipped seat-agent catalogue
                          catalog: [{provider, name, models:[{model,name,reasoningEfforts}]}],
                          allowedRoutes: [{provider, model}] | null, promptPlaceholders }
 POST /config        body { config?: partial, reset?: boolean } -> { config, saved: true }
@@ -409,12 +503,17 @@ RunDetail (also the client poll payload):
   directory,
   plan: { councilSize, focus, goal, details, leadSession }, // details = complete lead plan text
   models: { lead: {…}, reviewer: {…}, security: {…}, compiler: {…}, worker: {…},
+            agents: { [agentId]: {…} },   // resolved per-agent routes (absent = inherit reviewer)
             inherited: boolean, perRoleOverrides: {...} },
+  agents: { roster: [{ agentId, name, brief, model }],
+            selected: [agentId] | undefined },   // this run's ordered seat-agent selection
+  explicitReviewerRoute: boolean,   // true when args.models.reviewer was supplied
   council: { size, totalWeight, threshold: 0.75,
              seats: [{ seatId, index, role, area, weight, kind, brief }] },
-  seats: [{ seatId, index, role, area, weight, kind, status, model,
+  seats: [{ seatId, index, role, area, name, agentId, weight, kind, status, model,
              sessions: [{ round, revisionId, childSessionId, parentSessionId, mode, startedAt,
-                          endedAt, available, route?, stopReason? }] }],
+                          endedAt, available, route?, stopReason?,
+                          live?, status? }] }],
   voteRounds: [{ round, revisionId, startedAt, endedAt, tally: <tallyVotes result>,
                  votes: [{ seatId, verdict, summary, findingsCount, stoppedAt }],
                  decision: 'approved'|'revise' }],
@@ -430,6 +529,32 @@ activation's session id, `mode` is the SUBAGENT CHAT address mode for a session-
 **`'continuable'`** (NOT the provider name; `parseSubagentChatAddress` accepts only
 `one-shot | continuable | unknown` — docs/RESEARCH-HOST.md A8).
 The client opens these with the native subagent chat resource.
+
+Live session records (0.9.0): an activation that has STARTED but not yet settled is
+recorded immediately — before the run awaits the child — so a working seat already has
+an address. Such a record carries `endedAt: null`, `live: true` and `status: 'running'`,
+plus `startedAt`, `round`, `revisionId`, `childSessionId`, `parentSessionId`, `mode`
+and `route`. When the attempt settles the SAME record is closed in place, identified by
+`childSessionId`: `endedAt` and `stopReason` are set, `live: false` and
+`status: 'done'`. A settled seat therefore has exactly one record per attempt; the room
+must treat `live === true` as the ONLY liveness signal (not the absence of `endedAt`).
+
+- Compiler and worker desks report `status: 'running'` for the whole step (not only
+  after it settles) and their `sessions[]` carry the same live fields.
+- `closeLiveSessions` (lib/host/run.js) runs when the run reaches ANY terminal status
+  and closes every record still marked live at `finishedAt`
+  (`stopReason: 'aborted'` when unknown; `live: false`, `status: 'done'`), so a
+  cancellation, a blocked step or an early return can never leave a phantom live pill.
+- On startup, `finalizeInterruptedRuns` (lib/host/run-store.js) finalizes runs a previous
+  process left in a live status (`planning`, `reviewing`, `compiling`, `revising`,
+  `awaiting-vote`) as `cancelled` and applies the same sweep (`closeLiveRecords`) before
+  writing the record, so a restart never shows a live seat or desk that cannot finish.
+
+Seat model precedence (regular seat): explicit per-run `args.models.reviewer`
+(`explicitReviewerRoute: true`) > `models.agents[agentId]` for that seat's agent >
+`models.reviewer` (settings `roleModels.reviewer`, else inherited). The security seat is
+never an agent seat and always uses `models.security`. `models.agents` is keyed by agent
+id; agents without a model override are absent from it and inherit the reviewer route.
 
 ## 8. Run state invariants (host)
 
@@ -494,10 +619,22 @@ the boot part. It registers:
 
 `src/client/parts/20-settings.js` (client-settings) defines `function registerCouncilSettings(ctx)`
 called by the boot part. It registers `settings.section` (id `council-review`, order 27,
-label `Council Review`) plus `settings.section.icon`, rendering every field from §1: council
-sizing/rounds/concurrency, security weight (fixed-shape with explanation), mode defaults,
-role model pickers fed from `GET /config` catalog + allowedRoutes, full prompt editors with
-shipped defaults, per-field Reset and Save/Reload, inline validation errors from the host.
+label `Council Review`) plus `settings.section.icon`, rendering every field from §1 in
+five tabs — **General** (`general`), **Agents** (`agents`), **Models** (`models`),
+**Runtime** (`runtime`), **Prompts** (`prompts`) — with:
+- every tab panel always mounted and only the inactive ones `hidden`, so switching tabs
+  keeps unsaved edits;
+- a `role="tablist"` tab bar with arrow/Home/End keyboard navigation and, per tab, an
+  error dot carrying that tab's validation-problem count (error keys map to tabs by
+  prefix: `agents*` → Agents, `roleModels*`/`extraAllowedRoutes` → Models, `prompts*` →
+  Prompts, `fallback*`/`background*` → Runtime, everything else → General);
+- the **Agents** roster editor: a toggle per shipped default agent plus custom agent
+  cards (name, brief, enabled, provider/model/reasoning-effort pickers defaulting to
+  inherit, add/remove/reorder, cap 32) fed by `GET /config` `defaultAgents`;
+- council sizing/rounds/concurrency, security weight (fixed-shape with explanation),
+  mode defaults, role model pickers fed from the `GET /config` catalog + allowedRoutes,
+  full prompt editors with shipped defaults, per-field Reset and Save/Reload, and
+  inline validation errors from the host.
 
 ## 10. Tests (mock models only — never spend credits)
 

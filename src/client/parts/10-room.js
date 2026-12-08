@@ -326,6 +326,37 @@ function openSeatChat(ctx, session) {
   }
 }
 
+/** The run's current round, or null when it has none yet. */
+function currentRound(run) {
+  return run && Number.isInteger(run.round) ? run.round : null
+}
+
+/**
+ * The latest recorded session of a seat for one round (latest overall when the
+ * round is unknown), so a retried attempt on the same round is the one shown.
+ */
+function latestSession(sessions, round) {
+  const rows = Array.isArray(sessions) ? sessions.filter(session => session && typeof session === 'object') : []
+  const forRound = round === null ? [] : rows.filter(session => session.round === round)
+  if (forRound.length > 0) return forRound[forRound.length - 1]
+  return rows.length > 0 ? rows[rows.length - 1] : null
+}
+
+/**
+ * The seat's live current-round session, or null once it finished.
+ * The host opens this record when the child activation starts and closes it in
+ * place when the attempt settles, so `live === true` is the only liveness signal.
+ */
+function liveSessionFor(sessions, round) {
+  if (round === null) return null
+  const rows = Array.isArray(sessions) ? sessions : []
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const session = rows[index]
+    if (session && session.live === true && session.round === round) return session
+  }
+  return null
+}
+
 /** Width of the native right sidebar (chat column), so the room stays visible beside it. */
 function sidebarWidth() {
   const selectors = [
@@ -357,12 +388,14 @@ function SeatCard({ seat, run, selected, onOpen }) {
   const weight = Number.isFinite(seat.weight) ? seat.weight : isSecurity ? 2 : 1
   const model = seat.model && typeof seat.model.display === 'string' ? seat.model.display : 'inherit'
   const tone = seatTone(seat)
+  const sessions = Array.isArray(seat.sessions) ? seat.sessions : []
+  const rounds = sessions.length
+  const liveRecord = liveSessionFor(sessions, currentRound(run))
+  const isLive = liveRecord !== null
   const className = 'dshCouncilSeat'
     + (seat.status === 'voted' ? ' dshCouncilSeatVoted' : '')
     + (seat.status === 'failed' ? ' dshCouncilSeatFailed' : '')
-    + (seat.status === 'reviewing' ? ' dshCouncilSeatReviewing' : '')
-  const sessions = Array.isArray(seat.sessions) ? seat.sessions : []
-  const rounds = sessions.length
+    + (isLive || seat.status === 'reviewing' ? ' dshCouncilSeatReviewing' : '')
   // The route that actually served the latest attempt (a fallback may differ
   // from the seat's primary model).
   const served = sessions.length > 0 && sessions[sessions.length - 1] && sessions[sessions.length - 1].route
@@ -376,6 +409,7 @@ function SeatCard({ seat, run, selected, onOpen }) {
     'aria-pressed': selected === true ? 'true' : 'false',
     title: seat.failedReason ? 'Seat failed: ' + String(seat.failedReason) : undefined,
     'aria-label': 'Seat ' + String(seat.index) + ', ' + String(seat.area || seat.role) + ', ' + statusLabel(seat.status)
+      + (isLive ? ', live transcript available' : '')
       + (seat.failedReason ? ': ' + String(seat.failedReason) : ''),
     onClick: () => onOpen(seat),
   },
@@ -383,6 +417,7 @@ function SeatCard({ seat, run, selected, onOpen }) {
       isSecurity ? Icon({ name: 'shield', size: 14 }) : Icon({ name: 'users', size: 14 }),
       h('span', { className: 'dshCouncilSeatName' }, isSecurity ? 'Security' : String(seat.area || seat.role || 'Reviewer')),
       h(Pill, { tone }, String(seat.status || 'idle')),
+      isLive ? h(Pill, { tone: 'accent' }, 'live') : null,
       h(Pill, { tone: isSecurity ? 'accent' : 'neutral' }, String(weight) + (weight === 1 ? ' vote' : ' votes')),
     ),
     h('span', { className: 'dshCouncilSeatModel', title: servedLabel !== '' ? servedLabel : model }, servedLabel !== '' ? servedLabel : model),
@@ -391,7 +426,9 @@ function SeatCard({ seat, run, selected, onOpen }) {
       seat.failedReason ? h('span', { className: 'dshCouncilSeatMeta' }, String(seat.failedReason)) : null,
     ) : null,
     h('span', { className: 'dshCouncilSeatMeta' },
-      'Seat ' + String(seat.index) + ' · ' + String(rounds) + (rounds === 1 ? ' session' : ' sessions') + (isSecurity ? ' · security priority' : '')),
+      'Seat ' + String(seat.index) + ' · '
+        + (isLive ? 'reviewing · live' : String(rounds) + (rounds === 1 ? ' session' : ' sessions'))
+        + (isSecurity ? ' · security priority' : '')),
   )
 }
 
@@ -452,14 +489,19 @@ function TimelineList({ run }) {
 function HistoryPanel({ ctx, run, seat, onSelectSeat, round, onSelectRound }) {
   const seats = Array.isArray(run && run.seats) ? run.seats : []
   const sessions = seat && Array.isArray(seat.sessions) ? seat.sessions : []
-  const rounds = sessions.map(session => session.round).filter(roundNumber => Number.isInteger(roundNumber))
-  const active = sessions.find(session => session.round === round) || sessions[sessions.length - 1] || null
+  // One chip per round even when a round was retried (several records share it).
+  const rounds = [...new Set(sessions.map(session => session.round).filter(roundNumber => Number.isInteger(roundNumber)))]
+  // The latest attempt of the selected round (a retried round has several
+  // records); the last one is the one the reviewer actually answered with.
+  const active = latestSession(sessions, Number.isInteger(round) ? round : currentRound(run))
+  const activeLive = active !== null && active.live === true
   const address = seatChatAddress(active)
   const [notice, setNotice] = React.useState('')
   const isDesk = seat && (seat.kind === 'desk')
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
     h('div', { className: 'dshCouncilSeatTop' },
       h('span', { className: 'dshCouncilSeatName' }, isDesk ? (seat.deskKind === 'compiler' ? 'Compiler desk' : 'Worker desk') : 'Seat ' + String(seat.index) + ' · ' + String(seat.area || seat.role || 'leader')),
+      activeLive ? h(Pill, { tone: 'accent' }, 'live') : null,
       seat && seat.model && seat.model.display ? h(Pill, null, seat.model.display) : null,
     ),
     h('div', { className: 'dshCouncilHistoryRound', role: 'group', 'aria-label': 'Round of this seat' },
@@ -493,7 +535,9 @@ function HistoryPanel({ ctx, run, seat, onSelectSeat, round, onSelectRound }) {
                 : 'Could not open the native chat: ' + String(result.error || 'unknown reason'))
             },
           }, 'Open chat in side panel'),
-          h('span', null, 'The native DSH subagent viewer opens read-only in the right sidebar, so the room stays visible. Round ' + String(active.round) + ' reviewed ' + String(active.revisionId) + '.'),
+          h('span', null, activeLive
+            ? 'This reviewer is still working — the native DSH subagent viewer opens read-only in the right sidebar and follows the live transcript. Round ' + String(active.round) + ' is reviewing ' + String(active.revisionId) + '.'
+            : 'The native DSH subagent viewer opens read-only in the right sidebar, so the room stays visible. Round ' + String(active.round) + ' reviewed ' + String(active.revisionId) + '.'),
           notice ? h('span', { role: 'status' }, notice) : null,
           h('span', { className: 'dshCouncilToolMeta' }, 'Child session ' + String(active.childSessionId)),
         ),
@@ -673,6 +717,24 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
     : null
   const deskKind = selected && selected.kind === 'desk' ? selected.deskKind : null
   const deskEntry = deskKind !== null && run && run[deskKind] ? run[deskKind] : null
+
+  // A live seat opens the native transcript as soon as it is selected, once per
+  // child session: the 2s run poll re-renders this modal, and the ref guard keeps
+  // that from reopening the same chat. Finished seats keep the explicit two-step
+  // flow (panel, then "Open chat in side panel") and are never auto-opened.
+  const autoOpenedChat = React.useRef(null)
+  const liveSeatSession = selectedSeat === null
+    ? null
+    : liveSessionFor(Array.isArray(selectedSeat.sessions) ? selectedSeat.sessions : [], currentRound(run))
+  const liveChildSessionId = liveSeatSession && typeof liveSeatSession.childSessionId === 'string'
+    ? liveSeatSession.childSessionId
+    : null
+  React.useEffect(() => {
+    if (liveChildSessionId === null || liveSeatSession === null) return
+    if (autoOpenedChat.current === liveChildSessionId) return
+    autoOpenedChat.current = liveChildSessionId
+    openSeatChat(ctx, liveSeatSession)
+  }, [liveChildSessionId, liveSeatSession])
 
   const openSeat = seat => {
     const sessions = Array.isArray(seat.sessions) ? seat.sessions : []
