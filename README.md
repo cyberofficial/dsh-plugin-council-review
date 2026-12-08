@@ -341,7 +341,10 @@ and the Council Room.
 - **Delivery diagnostics.** If a completion message cannot be delivered (chat
   closed, run restarted), the run records `completionDeliveryError` and the room
   shows a “completion not delivered” pill; restarting the app retries it once the
-  chat is live again.
+  chat is live again — **at most once**. The successful delivery is persisted
+  (`completionDelivered`), so a restart never replays an old report, and a
+  completion older than one hour is not re-announced at all (the report stays in
+  the Council Room).
 - **Notification off?** `notifyOnComplete: false` keeps background runs but skips
   the chat message; the report is still in the room. `completionMessageMaxChars`
   caps the delivered message (default 20000).

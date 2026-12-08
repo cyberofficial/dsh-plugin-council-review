@@ -220,7 +220,7 @@ test('GET /runs lists summaries, filters by sessionId, and returns run detail by
     const listed = await (await call(handler, ROUTE_PATHS.runs)).json()
     assert.equal(listed.runs.length, 2)
     assert.deepEqual(Object.keys(listed.runs[0]).sort(), [
-      'approved', 'approvedWeight', 'background', 'cancelled', 'createdAt', 'maxRounds', 'mode', 'openable',
+      'approved', 'approvedWeight', 'background', 'cancelled', 'completionDelivered', 'createdAt', 'finishedAt', 'maxRounds', 'mode', 'openable',
       'round', 'runId', 'seats', 'sessionId', 'status', 'title', 'totalWeight', 'updatedAt',
     ].sort())
     assert.equal(listed.runs[0].runId, secondId, 'newest first')

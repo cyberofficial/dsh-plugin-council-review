@@ -273,7 +273,10 @@ On a terminal status, `deliverCompletion` (lib/host/background.js) delivers to t
 calling agent captured at run start: `agent.steer(...)` for the default immediate
 mode, or `agent.followup(...)` when `completionDelivery === 'followup'`
 with a `<council_review_complete>` message (status, summary, report excerpt capped
-at `completionMessageMaxChars`). Delivery is exactly-once (`run.completionDelivered`);
+at `completionMessageMaxChars`). Delivery is exactly-once (`run.completionDelivered`, persisted: the startup
+re-delivery path writes the flag back, and only runs finished within
+`REDELIVERY_MAX_AGE_MS` (1h) are retried, so a restart never replays an old
+report);
 if the agent is not live it stays undelivered and `finalizeInterruptedRuns` retries
 it on the next startup. Delivery uses the **calling agent captured at run start**
 (passed explicitly, never read as `ctx.agents` — a non-injected service property
