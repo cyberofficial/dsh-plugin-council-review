@@ -722,6 +722,9 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
           run && Number.isInteger(run.round) ? h(Pill, null, 'Round ' + String(run.round) + '/' + String(run.maxRounds || 0)) : null,
           live ? h(Pill, { tone: 'accent' }, 'Live') : null,
           run && run.background === true ? h(Pill, { tone: 'warn' }, 'background') : null,
+          run && typeof run.completionDeliveryError === 'string' && run.completionDeliveryError !== ''
+            ? h(Pill, { tone: 'danger', title: run.completionDeliveryError }, 'completion not delivered')
+            : null,
           run && run.mode ? h(Pill, null, String(run.mode) + ' review') : null,
           activeCouncils !== null && maxConcurrent !== null
             ? h(Pill, { tone: 'neutral', title: 'Active councils in this chat / configured maximum' },

@@ -334,6 +334,14 @@ and the Council Room.
 - **Across restarts.** Runs persist per session; a run interrupted by a harness
   restart is finalized as `cancelled`, and a finished run whose completion message
   was never delivered is re-delivered when the calling chat is live again.
+- **Delivery timing.** `completionDelivery` decides how the finished report reaches
+  the chat. **`steer` (default)** hands it to the running turn immediately, so it
+  lands the moment the council finishes; **`followup`** queues it as its own turn
+  after the current one ends.
+- **Delivery diagnostics.** If a completion message cannot be delivered (chat
+  closed, run restarted), the run records `completionDeliveryError` and the room
+  shows a “completion not delivered” pill; restarting the app retries it once the
+  chat is live again.
 - **Notification off?** `notifyOnComplete: false` keeps background runs but skips
   the chat message; the report is still in the room. `completionMessageMaxChars`
   caps the delivered message (default 20000).

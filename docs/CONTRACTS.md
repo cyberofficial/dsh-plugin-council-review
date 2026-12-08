@@ -50,6 +50,7 @@ host before merging a patch. All fields are editable in Settings → Council Rev
     maxConcurrent: 64,           // 0..255 per chat; 0 disables the tool
     notifyOnComplete: true,      // deliver <council_review_complete> to the calling chat
     completionMessageMaxChars: 20000,
+    completionDelivery: 'steer',   // 'steer' (immediate) | 'followup' (queued turn)
   }
   fallback: {
     enabled: false,
@@ -268,12 +269,17 @@ registered. The run's lifetime is owned by a private AbortController in
 so ending the turn never cancels the run. Only `/cancel`, plugin unload, or harness
 shutdown abort it.
 
-On a terminal status, `deliverCompletion` (lib/host/background.js) resolves the
-calling agent via `ctx.agents.get(run.sessionId)` and calls `agent.followup(...)`
+On a terminal status, `deliverCompletion` (lib/host/background.js) delivers to the
+calling agent captured at run start: `agent.steer(...)` for the default immediate
+mode, or `agent.followup(...)` when `completionDelivery === 'followup'`
 with a `<council_review_complete>` message (status, summary, report excerpt capped
 at `completionMessageMaxChars`). Delivery is exactly-once (`run.completionDelivered`);
 if the agent is not live it stays undelivered and `finalizeInterruptedRuns` retries
-it on the next startup. Admission: `checkAdmission` rejects when the session already
+it on the next startup. Delivery uses the **calling agent captured at run start**
+(passed explicitly, never read as `ctx.agents` — a non-injected service property
+throws in Cordis); the registry lookup is only the restart fallback. A failed
+delivery is recorded as `run.completionDeliveryError` and logged, never silently
+swallowed. Admission: `checkAdmission` rejects when the session already
 has `maxConcurrent` live runs (naming them) and rejects every call when
 `maxConcurrent === 0` (tool disabled).
 

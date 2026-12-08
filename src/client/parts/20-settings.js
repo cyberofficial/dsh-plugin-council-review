@@ -139,6 +139,7 @@ const COUNCIL_SETTINGS_CLIENT_DEFAULTS = {
     maxConcurrent: 64,
     notifyOnComplete: true,
     completionMessageMaxChars: 20000,
+    completionDelivery: 'steer',
   },
 }
 
@@ -173,6 +174,7 @@ function councilSettingsNormalizeBackground(raw, defaults) {
     maxConcurrent: Number.isInteger(source.maxConcurrent) && source.maxConcurrent >= 0 && source.maxConcurrent <= 255 ? source.maxConcurrent : base.maxConcurrent,
     notifyOnComplete: typeof source.notifyOnComplete === 'boolean' ? source.notifyOnComplete : base.notifyOnComplete,
     completionMessageMaxChars: Number.isInteger(source.completionMessageMaxChars) ? source.completionMessageMaxChars : base.completionMessageMaxChars,
+    completionDelivery: source.completionDelivery === 'followup' ? 'followup' : base.completionDelivery,
   }
 }
 
@@ -596,6 +598,9 @@ function councilSettingsValidate(draft, payload, baseline) {
   if (!isInt(background.completionMessageMaxChars) || background.completionMessageMaxChars < 1000 || background.completionMessageMaxChars > 200000) {
     fail('background', 'Completion message size must be a whole number from 1000 to 200000 characters.')
   }
+  if (background.completionDelivery !== 'steer' && background.completionDelivery !== 'followup') {
+    fail('background', 'Completion delivery must be immediate (steer) or queued (followup).')
+  }
 
   return { errors, warnings, errorCount: Object.keys(errors).length }
 }
@@ -887,6 +892,17 @@ function CouncilSettingsBackgroundEditor(props) {
       h('div', null,
         h('label', { className: 'dshCouncilCheckLabel', htmlFor: 'dsh-council-background-notify' }, 'Deliver the report to this chat on completion'),
         h('p', { className: 'dshCouncilHint' }, 'Sends a follow-up message with the status, summary and a report excerpt; the full report stays in the Council Room.'))),
+    h('div', { className: 'dshCouncilSettingsRow' },
+      h('label', { className: 'dshCouncilSettingsLabel' }, 'Completion delivery'),
+      h(Select, {
+        value: background.completionDelivery,
+        disabled,
+        'aria-label': 'Completion delivery',
+        onChange: value => update({ completionDelivery: value }),
+      },
+        councilSettingsOption('steer', 'Immediate (steer) — lands in the chat as soon as the council finishes', false),
+        councilSettingsOption('followup', 'Queued (followup) — starts a new turn after the current one ends', false)),
+      h('p', { className: 'dshCouncilHint' }, 'Immediate is the default: the finished report is handed to the chat right away. Queued waits for the current turn to end first.')),
     h('div', { className: 'dshCouncilSettingsRow' },
       h('label', { className: 'dshCouncilSettingsLabel' }, 'Completion message size cap (chars)'),
       h(NumberInput, {

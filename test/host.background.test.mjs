@@ -41,10 +41,12 @@ function defaultOutputs(call) {
 function makeCtx({ outputs = defaultOutputs, settings } = {}) {
   const calls = []
   const followups = []
+  const steers = []
   const agent = {
     session: { id: 'sess-bg', header: { cwd: process.cwd() } },
     options: { provider: 'prov', model: 'm1', reasoningEffort: 'off' },
     followup(message) { followups.push(message) },
+    steer(message) { steers.push(message) },
   }
   const ctx = {
     routes: [],
@@ -81,7 +83,7 @@ function makeCtx({ outputs = defaultOutputs, settings } = {}) {
     logger: { info() {}, warn() {}, error() {} },
   }
   const config = { settings: settings ?? defaultSettings() }
-  return { ctx, config, agent, calls, followups }
+  return { ctx, config, agent, calls, followups, steers }
 }
 
 async function makeHome() {
@@ -166,7 +168,7 @@ test('active-runs tracks per-session counts', () => {
 test('background tool call returns immediately and delivers completion once', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, followups } = makeCtx()
+    const { ctx, config, agent, followups, steers } = makeCtx()
     config.home = home
     await apply(ctx, config)
     const result = await ctx.toolDefinition.execute(
@@ -177,13 +179,14 @@ test('background tool call returns immediately and delivers completion once', as
     assert.equal(result.status, 'running')
     assert.ok(result.runId !== '', 'must return the real run id')
     assert.match(result.summary, /background/u)
-    // The run finishes on its own; wait for the completion followup.
-    for (let i = 0; i < 200 && followups.length === 0; i += 1) {
+    // The run finishes on its own; the default delivery is a steer.
+    for (let i = 0; i < 200 && steers.length === 0; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-    assert.equal(followups.length, 1, 'exactly one completion message must be delivered')
-    assert.match(String(followups[0].content[0].text), new RegExp(result.runId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'))
-    assert.match(String(followups[0].content[0].text), /approved/u)
+    assert.equal(steers.length, 1, 'exactly one completion message must be delivered')
+    assert.equal(followups.length, 0)
+    assert.match(String(steers[0].content[0].text), new RegExp(result.runId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'))
+    assert.match(String(steers[0].content[0].text), /approved/u)
   } finally {
     await cleanup()
   }
@@ -194,7 +197,7 @@ test('aborting the tool exec signal does not cancel a background run', async () 
   try {
     let release
     const gate = new Promise(resolve => { release = resolve })
-    const { ctx, config, agent, followups } = makeCtx({
+    const { ctx, config, agent, followups, steers } = makeCtx({
       outputs: call => (parseLabel(call.label)?.role === 'reviewer' ? gate.then(() => defaultOutputs(call)) : defaultOutputs(call)),
     })
     config.home = home
@@ -208,11 +211,11 @@ test('aborting the tool exec signal does not cancel a background run', async () 
     assert.equal(result.status, 'running')
     execSignal.abort(new Error('turn ended'))
     release()
-    for (let i = 0; i < 200 && followups.length === 0; i += 1) {
+    for (let i = 0; i < 200 && steers.length === 0; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-    assert.equal(followups.length, 1, 'run must complete despite the tool signal abort')
-    assert.match(String(followups[0].content[0].text), /approved/u)
+    assert.equal(steers.length, 1, 'run must complete despite the tool signal abort')
+    assert.match(String(steers[0].content[0].text), /approved/u)
   } finally {
     await cleanup()
   }
@@ -253,7 +256,7 @@ test('maxConcurrent 0 disables the tool; at cap rejects naming active runs', asy
 test('multiple background councils run concurrently in one chat and each delivers', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, followups } = makeCtx()
+    const { ctx, config, agent, steers } = makeCtx()
     config.home = home
     await apply(ctx, config)
     const results = await Promise.all([
@@ -264,11 +267,11 @@ test('multiple background councils run concurrently in one chat and each deliver
     assert.equal(results.every(result => result.status === 'running'), true)
     const ids = results.map(result => result.runId)
     assert.equal(new Set(ids).size, 3, 'each council gets its own run id')
-    for (let i = 0; i < 200 && followups.length < 3; i += 1) {
+    for (let i = 0; i < 200 && steers.length < 3; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-    assert.equal(followups.length, 3)
-    const delivered = followups.map(message => String(message.content[0].text))
+    assert.equal(steers.length, 3)
+    const delivered = steers.map(message => String(message.content[0].text))
     for (const id of ids) {
       assert.ok(delivered.some(text => text.includes(id)), `completion for ${id} must be delivered`)
     }
@@ -280,7 +283,7 @@ test('multiple background councils run concurrently in one chat and each deliver
 test('foreground default is unchanged: execute awaits the full run', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, followups } = makeCtx()
+    const { ctx, config, agent, followups, steers } = makeCtx()
     config.home = home
     await apply(ctx, config)
     const result = await ctx.toolDefinition.execute(
@@ -291,6 +294,118 @@ test('foreground default is unchanged: execute awaits the full run', async () =>
     assert.equal(result.status, 'approved')
     assert.match(result.report, /Council Review/u)
     assert.equal(followups.length, 0, 'foreground runs do not deliver a followup')
+    assert.equal(steers.length, 0, 'foreground runs do not steer a completion')
+  } finally {
+    await cleanup()
+  }
+})
+
+
+test('completion delivery survives Cordis strict service access (captured agent)', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, config, agent, steers } = makeCtx()
+    // Emulate Cordis: reading a non-injected service property throws.
+    Object.defineProperty(ctx, 'agents', {
+      configurable: true,
+      get() { throw new Error("cannot get property 'agents' without inject") },
+    })
+    config.home = home
+    await apply(ctx, config)
+    const result = await ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      execFor(agent),
+    )
+    assert.equal(result.status, 'running')
+    for (let i = 0; i < 200 && steers.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(steers.length, 1, 'delivery must use the captured agent, not ctx.agents')
+    assert.match(String(steers[0].content[0].text), /approved/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a failed delivery is recorded on the run instead of vanishing', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, config, agent } = makeCtx()
+    // Remove both delivery surfaces: the failure must be recorded on the run.
+    delete agent.followup
+    delete agent.steer
+    config.home = home
+    await apply(ctx, config)
+    await ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      execFor(agent),
+    )
+    const { readFile, readdir } = await import('node:fs/promises')
+    const { join: joinPath } = await import('node:path')
+    const dir = joinPath(home, 'council-review', 'runs')
+    let stored = null
+    // Wait for the delivery attempt to be recorded: the run is persisted once at
+    // terminal status, then again after the delivery attempt writes its outcome.
+    for (let i = 0; i < 400; i += 1) {
+      const files = await readdir(dir).catch(() => [])
+      if (files.length > 0) {
+        const candidate = JSON.parse(await readFile(joinPath(dir, files[0]), 'utf8'))
+        if (candidate.status === 'approved' && typeof candidate.completionDeliveryError === 'string') {
+          stored = candidate
+          break
+        }
+        stored = candidate
+      }
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.ok(stored !== null)
+    assert.equal(stored.status, 'approved')
+    assert.ok(typeof stored.completionDeliveryError === 'string', 'the delivery failure must be recorded')
+    assert.match(stored.completionDeliveryError, /steer|followup/u)
+    assert.notEqual(stored.completionDelivered, true)
+  } finally {
+    await cleanup()
+  }
+})
+
+
+test('default delivery is immediate (steer) and can be switched to queued (followup)', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    // Default settings -> steer.
+    assert.equal(defaultSettings().background.completionDelivery, 'steer')
+    const immediate = makeCtx()
+    immediate.config.home = home
+    await apply(immediate.ctx, immediate.config)
+    await immediate.ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      execFor(immediate.agent),
+    )
+    for (let i = 0; i < 200 && immediate.steers.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(immediate.steers.length, 1, 'the completion must be steered into the chat by default')
+    assert.equal(immediate.followups.length, 0, 'steer must not also queue a followup')
+    assert.match(String(immediate.steers[0].content[0].text), /council_review_complete/u)
+
+    // Queued mode.
+    const queued = makeCtx({
+      settings: {
+        ...defaultSettings(),
+        background: { ...defaultSettings().background, completionDelivery: 'followup' },
+      },
+    })
+    queued.config.home = home
+    await apply(queued.ctx, queued.config)
+    await queued.ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      execFor(queued.agent),
+    )
+    for (let i = 0; i < 200 && queued.followups.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(queued.followups.length, 1, 'followup mode must queue the message')
+    assert.equal(queued.steers.length, 0)
   } finally {
     await cleanup()
   }
