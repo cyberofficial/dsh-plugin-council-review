@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-council-review",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Council Review for DeepSeek Harness: a lead assembles a weighted council of independent reviewers, seats vote on a revision, a compiler consolidates findings, and a worker revises for the next round \u2014 with a courtroom-inspired Council Room, per-seat chat histories, and a full settings section.",
   "type": "module",
   "main": "lib/index.js",

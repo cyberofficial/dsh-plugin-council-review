@@ -387,6 +387,13 @@ test('default delivery is immediate (steer) and can be switched to queued (follo
     assert.equal(immediate.steers.length, 1, 'the completion must be steered into the chat by default')
     assert.equal(immediate.followups.length, 0, 'steer must not also queue a followup')
     assert.match(String(immediate.steers[0].content[0].text), /council_review_complete/u)
+    // History-load safety: a queued/steered message is appended verbatim as a
+    // `user/message` session event, which must be an identified UserMessage.
+    const steered = immediate.steers[0]
+    assert.equal(steered.role, 'user', 'delivered message must carry role "user"')
+    assert.match(String(steered.id), /^council-/u)
+    assert.equal(steered.source.kind, 'council-review')
+    assert.ok(Array.isArray(steered.content) && steered.content.length > 0)
 
     // Queued mode.
     const queued = makeCtx({
@@ -406,6 +413,8 @@ test('default delivery is immediate (steer) and can be switched to queued (follo
     }
     assert.equal(queued.followups.length, 1, 'followup mode must queue the message')
     assert.equal(queued.steers.length, 0)
+    assert.equal(queued.followups[0].role, 'user', 'queued message must carry role "user"')
+    assert.equal(queued.followups[0].source.kind, 'council-review')
   } finally {
     await cleanup()
   }
