@@ -55,6 +55,7 @@ css(`
 .dshCouncilSeat:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,var(--dsw-alias-border-l4));outline-offset:1px}
 .dshCouncilSeatVoted{border-color:var(--dsw-alias-state-success-primary,var(--dsw-alias-border-l3))}
 .dshCouncilSeatFailed{border-color:var(--dsw-alias-state-error-primary,var(--dsw-alias-border-l3))}
+.dshCouncilSeatRejected{border-color:var(--dsw-alias-state-error-primary,var(--dsw-alias-border-l3))}
 .dshCouncilSeatReviewing{border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-2)}
 .dshCouncilSeatTop{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dshCouncilSeatName{font-size:13px;font-weight:600}
@@ -210,6 +211,13 @@ function verdictLabel(verdict) {
   return String(verdict || 'Unknown')
 }
 
+/** Round budget label: "auto" while the lead has not decided the round count. */
+function roundsLabel(run) {
+  const maxRounds = run && run.maxRounds
+  if (run && run.roundsAuto === true && !(Number.isInteger(maxRounds) && maxRounds > 0)) return 'auto'
+  return String(maxRounds || 0)
+}
+
 /** One-line status tone for a pill. */
 function statusTone(status) {
   if (status === 'approved') return 'success'
@@ -242,6 +250,7 @@ function phaseLabel(phase) {
     reviewing_started: 'Review started', tallied: 'Votes tallied', compiling: 'Compiler at work',
     compiled: 'Brief compiled', revising: 'Worker revising', revised: 'Revision submitted',
     approved: 'Approved', 'round-limit': 'Round limit', 'no-progress': 'No progress',
+    'rounds-decided': 'Rounds decided',
     cancelled: 'Cancelled', blocked: 'Blocked', failed: 'Failed', finished: 'Finished',
   }
   return labels[phase] || String(phase || 'Update').replace(/-/gu, ' ')
@@ -260,6 +269,40 @@ function RoomHeading(props) {
 
 function TallyPanel({ tally, run }) {
   if (!tally) {
+    const seats = run && Array.isArray(run.seats) ? run.seats : []
+    const verdicts = seats.filter(seat => seat && (seat.verdict === 'approve' || seat.verdict === 'reject'))
+    if (verdicts.length > 0) {
+      const council = run && run.council && typeof run.council === 'object' ? run.council : {}
+      const weightOf = seat => (Number.isFinite(seat.weight) ? seat.weight : seat.kind === 'security' ? 2 : 1)
+      let approvedWeight = 0
+      let rejectedWeight = 0
+      let pending = 0
+      let failed = 0
+      seats.forEach(seat => {
+        if (!seat || typeof seat !== 'object') return
+        if (seat.verdict === 'approve') approvedWeight += weightOf(seat)
+        else if (seat.verdict === 'reject') rejectedWeight += weightOf(seat)
+        else pending += 1
+        if (seat.status === 'failed') failed += 1
+      })
+      const totalWeight = Number.isFinite(council.totalWeight) ? council.totalWeight : seats.reduce((sum, seat) => sum + weightOf(seat), 0)
+      const threshold = Number.isFinite(council.threshold) ? council.threshold : 0.75
+      const thresholdPct = Math.round(threshold * 100)
+      return h('div', { className: 'dshCouncilTally' },
+        h('div', { className: 'dshCouncilTallyRow' },
+          h(RoomHeading, null, 'Weighted vote'),
+          h(Pill, { tone: 'neutral' }, 'Voting'),
+        ),
+        h('div', {
+          className: 'dshCouncilTallyRow',
+          title: 'Live vote: ' + String(approvedWeight) + ' approved weight, ' + String(rejectedWeight) + ' rejected weight, ' + String(pending) + ' seats pending',
+        },
+          h('span', { className: 'dshCouncilTallyFigure' }, String(approvedWeight) + '/' + String(totalWeight)),
+          h('span', { className: 'dshCouncilToolMeta' }, String(verdicts.length) + ' of ' + String(seats.length) + ' seats voted - threshold ' + String(thresholdPct) + '%' + (failed > 0 ? ' - ' + String(failed) + ' failed' : '')),
+        ),
+        h(Hint, null, 'Seats vote independently on the current revision; the tally appears once the round is complete.'),
+      )
+    }
     return h('div', { className: 'dshCouncilTally' },
       h('div', { className: 'dshCouncilTallyRow' },
         h(RoomHeading, null, 'Weighted vote'),
@@ -389,12 +432,18 @@ function SeatCard({ seat, run, selected, onOpen }) {
   const weight = Number.isFinite(seat.weight) ? seat.weight : isSecurity ? 2 : 1
   const model = seat.model && typeof seat.model.display === 'string' ? seat.model.display : 'inherit'
   const tone = seatTone(seat)
+  const verdict = seat.status === 'voted' && (seat.verdict === 'approve' || seat.verdict === 'reject')
+    ? seat.verdict
+    : null
+  const verdictText = verdict === null ? null : verdictLabel(verdict)
+  const findings = Number.isFinite(seat.findingsCount) && seat.findingsCount >= 0 ? seat.findingsCount : null
   const sessions = Array.isArray(seat.sessions) ? seat.sessions : []
   const rounds = sessions.length
   const liveRecord = liveSessionFor(sessions, currentRound(run))
   const isLive = liveRecord !== null
   const className = 'dshCouncilSeat'
-    + (seat.status === 'voted' ? ' dshCouncilSeatVoted' : '')
+    + (seat.status === 'voted' && verdict !== 'reject' ? ' dshCouncilSeatVoted' : '')
+    + (seat.status === 'voted' && verdict === 'reject' ? ' dshCouncilSeatRejected' : '')
     + (seat.status === 'failed' ? ' dshCouncilSeatFailed' : '')
     + (isLive || seat.status === 'reviewing' ? ' dshCouncilSeatReviewing' : '')
   // The route that actually served the latest attempt (a fallback may differ
@@ -408,8 +457,12 @@ function SeatCard({ seat, run, selected, onOpen }) {
     type: 'button',
     className,
     'aria-pressed': selected === true ? 'true' : 'false',
-    title: seat.failedReason ? 'Seat failed: ' + String(seat.failedReason) : undefined,
-    'aria-label': 'Seat ' + String(seat.index) + ', ' + String(seat.area || seat.role) + ', ' + statusLabel(seat.status)
+    title: seat.failedReason
+      ? 'Seat failed: ' + String(seat.failedReason)
+      : verdictText === null ? undefined : 'Seat voted: ' + verdictText,
+    'aria-label': 'Seat ' + String(seat.index) + ', ' + String(seat.area || seat.role) + ', '
+      + (verdictText === null ? statusLabel(seat.status) : verdictText)
+      + (findings === null ? '' : ', ' + String(findings) + ' findings')
       + (isLive ? ', live transcript available' : '')
       + (seat.failedReason ? ': ' + String(seat.failedReason) : ''),
     onClick: () => onOpen(seat),
@@ -417,7 +470,7 @@ function SeatCard({ seat, run, selected, onOpen }) {
     h('span', { className: 'dshCouncilSeatTop' },
       isSecurity ? Icon({ name: 'shield', size: 14 }) : Icon({ name: 'users', size: 14 }),
       h('span', { className: 'dshCouncilSeatName' }, isSecurity ? 'Security' : String(seat.area || seat.role || 'Reviewer')),
-      h(Pill, { tone }, String(seat.status || 'idle')),
+      h(Pill, { tone: verdict === null ? tone : verdict === 'approve' ? 'success' : 'danger' }, verdictText === null ? String(seat.status || 'idle') : verdictText),
       isLive ? h(Pill, { tone: 'accent' }, 'live') : null,
       h(Pill, { tone: isSecurity ? 'accent' : 'neutral' }, String(weight) + (weight === 1 ? ' vote' : ' votes')),
     ),
@@ -429,7 +482,8 @@ function SeatCard({ seat, run, selected, onOpen }) {
     h('span', { className: 'dshCouncilSeatMeta' },
       'Seat ' + String(seat.index) + ' · '
         + (isLive ? 'reviewing · live' : String(rounds) + (rounds === 1 ? ' session' : ' sessions'))
-        + (isSecurity ? ' · security priority' : '')),
+        + (isSecurity ? ' · security priority' : '')
+        + (findings === null ? '' : ' - ' + String(findings) + ' findings')),
   )
 }
 
@@ -782,7 +836,7 @@ function CouncilRoomModal({ ctx, sessionId, runId }) {
           Icon({ name: 'gavel', size: 18 }),
           h('h2', { className: 'dshCouncilRoomTitle' }, run ? String(run.title || run.runId) : 'Council Room'),
           run ? h(Pill, { tone: statusTone(run.status) }, statusLabel(run.status)) : null,
-          run && Number.isInteger(run.round) ? h(Pill, null, 'Round ' + String(run.round) + '/' + String(run.maxRounds || 0)) : null,
+          run && Number.isInteger(run.round) ? h(Pill, null, 'Round ' + String(run.round) + '/' + roundsLabel(run)) : null,
           live ? h(Pill, { tone: 'accent' }, 'Live') : null,
           run && run.background === true ? h(Pill, { tone: 'warn' }, 'background') : null,
           run && typeof run.completionDeliveryError === 'string' && run.completionDeliveryError !== ''
@@ -985,7 +1039,7 @@ function CouncilReviewRow({ phase, block, sessionId, openRoomForSession }) {
     isBackground ? h(Pill, { tone: 'warn' }, 'bg') : null,
     summary
       ? h('span', { className: 'dshCouncilToolMeta' },
-        statusLabel(summary.status) + ' · round ' + String(summary.round) + '/' + String(summary.maxRounds)
+        statusLabel(summary.status) + ' · round ' + String(summary.round) + '/' + roundsLabel(summary)
         + ' · ' + String(summary.approvedWeight) + '/' + String(summary.totalWeight) + ' weight')
       : null,
     h(Button, {

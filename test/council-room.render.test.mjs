@@ -60,10 +60,11 @@ function makeDom(JSDOM) {
 }
 
 /** Same-origin API stub with one 75%-rejected run, one config document. */
-function installFetch(window) {
+function installFetch(window, options) {
+  const fixture = options && typeof options === 'object' ? options : {}
   const now = new Date().toISOString()
   const longBody = LONG_REVISION_BODY
-  const run = {
+  const run = fixture.run !== undefined ? fixture.run : {
     runId: 'run-render-1',
     sessionId: 'session-render',
     title: 'Render review',
@@ -163,7 +164,8 @@ function installFetch(window) {
     if (url.pathname.endsWith('/config')) return respond(config)
     if (url.pathname.endsWith('/runs')) {
       if (url.searchParams.get('runId')) return respond({ run })
-      return respond({ runs: [{ runId: run.runId, title: run.title, status: 'reviewing', round: run.round, background: true, maxRounds: run.maxRounds, createdAt: now, updatedAt: now, sessionId: run.sessionId, approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 3, openable: true, cancelled: false }] })
+      const runsRow = fixture.runsRow !== undefined ? fixture.runsRow : { runId: run.runId, title: run.title, status: 'reviewing', round: run.round, background: true, maxRounds: run.maxRounds, createdAt: now, updatedAt: now, sessionId: run.sessionId, approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 3, openable: true, cancelled: false }
+      return respond({ runs: [runsRow] })
     }
     if (url.pathname.endsWith('/progress')) return respond({ seq: 0, events: [] })
     return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ error: 'not found' }) })
@@ -387,6 +389,120 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     settings.root.unmount()
 
     assert.deepEqual(errors.map(error => String(error instanceof Error ? error.message : error)), [], 'no render/console error is allowed')
+  } finally {
+    console.error = originalError
+    dom.window.close()
+  }
+})
+
+test('bundle renders live seat verdicts, a live voting count and the auto round label', { skip: !hasDeps }, async () => {
+  const { React, ReactDOMClient, JSDOM } = loadReactStack()
+  const dom = makeDom(JSDOM)
+  const { window } = dom
+  globalThis.window = window
+  globalThis.document = window.document
+  Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
+  const now = new Date().toISOString()
+  const revisionBody = 'Add a retry to the liveness endpoint.'
+  // An undecided auto run: the lead has not chosen the round count yet, two
+  // seats already voted, and the host has not written a round tally.
+  const run = {
+    runId: 'run-live-2',
+    sessionId: 'session-live',
+    title: 'Live vote review',
+    status: 'reviewing',
+    background: false,
+    mode: 'proposal',
+    round: 0,
+    maxRounds: 0,
+    roundsAuto: true,
+    roundsDecision: null,
+    createdAt: now,
+    updatedAt: now,
+    startedAt: now,
+    seq: 2,
+    revision: { id: 'rev-live', label: 'Live revision', kind: 'proposal', target: 'proposal', length: revisionBody.length, body: revisionBody },
+    proposal: revisionBody,
+    models: { lead: { provider: 'acme', model: 'model-flash', display: 'acme/model-flash', inherited: true }, inherited: true, perRoleOverrides: {} },
+    plan: { goal: 'ship the retry safely', details: 'Goal: ship the retry safely' },
+    council: {
+      size: 3,
+      totalWeight: 4,
+      threshold: 0.75,
+      securitySeatId: 'seat-3',
+      seats: [
+        { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', brief: 'b' },
+        { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', brief: 'b' },
+        { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', brief: 'b' },
+      ],
+    },
+    seats: [
+      { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted', verdict: 'approve', findingsCount: 2, votedAt: now, model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
+      { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'voted', verdict: 'reject', findingsCount: 0, votedAt: now, model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
+      { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'reviewing', model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
+    ],
+    voteRounds: [],
+    compiler: { status: 'idle', sessions: [], outputPreview: '', findingCount: 0, disagreements: [], unresolvedSecurity: [] },
+    worker: { status: 'idle', sessions: [], changeSummary: '', patch: '', stoppedAt: null },
+    timeline: [],
+    report: '',
+  }
+  installFetch(window, {
+    run,
+    runsRow: {
+      runId: run.runId, title: run.title, status: run.status, round: run.round, background: false,
+      maxRounds: run.maxRounds, roundsAuto: true, createdAt: now, updatedAt: now, sessionId: run.sessionId,
+      approved: false, mode: run.mode, seats: 3, totalWeight: 4, approvedWeight: 1, openable: true, cancelled: false,
+    },
+  })
+
+  const errors = []
+  window.addEventListener('error', event => errors.push(event.error ?? new Error(String(event.message))))
+  window.addEventListener('unhandledrejection', event => errors.push(event.reason))
+  const originalError = console.error
+  console.error = (...args) => {
+    const error = args.find(value => value instanceof Error)
+    if (error !== undefined) errors.push(error)
+    originalError(...args)
+  }
+
+  try {
+    const plugin = loadBundle(window, React, createRequire(realpathSync(join(deps, 'react-dom', 'index.js')))('react-dom'))
+    const { ctx, registrations } = createClientCtx()
+    plugin.apply(ctx)
+    const Header = registrations.find(entry => entry.options.name === 'conversation.session.header.utilities').component
+    const header = await mount(React, ReactDOMClient, React.createElement(Header, { sessionId: 'session-live' }), 'header-root', window.document)
+    const button = header.container.querySelector('button')
+    assert.ok(button !== null, 'Council Room header button did not render')
+    button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 500))
+
+    const room = window.document.querySelector('.dshCouncilRoom')
+    assert.ok(room !== null, `room did not render for the live run (errors: ${errors.map(error => error && error.message).join(' | ')})`)
+    const roomText = room.textContent
+    // 1. An undecided auto run shows "Round 0/auto", never a zero round budget.
+    assert.match(roomText, /Round 0\/auto/u)
+    assert.doesNotMatch(roomText, /Round 0\/0/u)
+    // 2. Each live verdict replaces the neutral "voted" pill and its border.
+    const seatCards = [...room.querySelectorAll('.dshCouncilSeat')]
+    assert.equal(seatCards.length, 3, 'one seat card per council seat')
+    const approveSeat = seatCards[0]
+    assert.match(approveSeat.textContent, /Approve/u, 'an approving seat must show its verdict earlier than the tally')
+    assert.doesNotMatch(approveSeat.textContent, /voted/u, 'a decided seat must not keep the neutral voted pill')
+    assert.ok(approveSeat.className.includes('dshCouncilSeatVoted'), 'an approving seat keeps the success border class')
+    assert.match(approveSeat.textContent, /2 findings/u, 'the seat meta must append its findings count')
+    assert.match(approveSeat.getAttribute('title') || '', /Approve/u, 'the seat title must carry the verdict')
+    const rejectSeat = seatCards[1]
+    assert.match(rejectSeat.textContent, /Reject/u, 'a rejecting seat must show its verdict')
+    assert.ok(rejectSeat.className.includes('dshCouncilSeatRejected'), 'a rejecting seat must carry the rejected border class')
+    assert.match(rejectSeat.getAttribute('title') || '', /Reject/u, 'the reject title must carry the verdict')
+    // 3. Before the host tally exists the room counts live seats, never "Approved".
+    assert.match(roomText, /Voting/u)
+    assert.match(roomText, /1\/4/u, 'the live figure sums approved weight against the council total weight')
+    assert.match(roomText, /2 of 3 seats voted - threshold 75%/u)
+    assert.doesNotMatch(roomText, /Approved/u, 'the room must not claim approval before the host tally exists')
+    assert.deepEqual(errors.map(error => String(error instanceof Error ? error.message : error)), [], 'no render/console error is allowed')
+    header.root.unmount()
   } finally {
     console.error = originalError
     dom.window.close()

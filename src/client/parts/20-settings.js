@@ -223,7 +223,7 @@ const COUNCIL_SETTINGS_NUMBERS = [
   { key: 'maxSeats', label: 'Maximum seats', min: 3, max: 99, hint: 'Odd number, at least the minimum. The largest council the lead may assemble.' },
   { key: 'defaultSeats', label: 'Default seats', min: 0, max: 99, hint: '0 = let the lead choose an odd size inside the min/max range.' },
   { key: 'securityWeight', label: 'Security seat weight', min: 2, max: 3, hint: 'Weight of the single security seat, 2 to 3 (default 2). Every other seat weighs 1. The 75% approval lock itself is fixed by the spec, not configurable.' },
-  { key: 'maxRounds', label: 'Maximum rounds', min: 1, max: 10, hint: 'Bounded review/revision rounds per run, 1..10.' },
+  { key: 'maxRounds', label: 'Maximum rounds', min: 0, max: 10, hint: '0 = the lead decides (auto). 1 = single review. 2-10 = review and revision collaboration loop.' },
   { key: 'concurrency', label: 'Concurrent reviewers', min: 1, max: 99, hint: 'Reviewer activations in flight at once; at most the maximum seat count.' },
   { key: 'noProgressRounds', label: 'No-progress round limit', min: 0, max: 10, hint: 'Consecutive rounds without revision progress before the run stops.' },
 ]
@@ -245,7 +245,7 @@ const COUNCIL_SETTINGS_CLIENT_DEFAULTS = {
   defaultSeats: 0,
   securityWeight: 2,
   securitySeatRequired: true,
-  maxRounds: 3,
+  maxRounds: 1,
   concurrency: 3,
   noProgressRounds: 1,
   childReasoningEffort: 'inherit',
@@ -638,11 +638,11 @@ function councilSettingsValidate(draft, payload, baseline) {
   }
   if (!isInt(draft.securityWeight) || draft.securityWeight < 2 || draft.securityWeight > 3) fail('securityWeight', 'Security seat weight must be a whole number from 2 to 3.')
   if (typeof draft.securitySeatRequired !== 'boolean') fail('securitySeatRequired', 'Security seat must be on or off.')
-  if (!isInt(draft.maxRounds) || draft.maxRounds < 1 || draft.maxRounds > 10) fail('maxRounds', 'Maximum rounds must be a whole number from 1 to 10.')
+  if (!isInt(draft.maxRounds) || draft.maxRounds < 0 || draft.maxRounds > 10) fail('maxRounds', 'Maximum rounds must be a whole number from 0 to 10 (0 = auto).')
   if (!isInt(draft.concurrency) || draft.concurrency < 1) fail('concurrency', 'Concurrency must be a whole number, 1 or more.')
   else if (isInt(draft.maxSeats) && draft.concurrency > draft.maxSeats) fail('concurrency', 'Concurrency cannot exceed the maximum seat count (' + String(draft.maxSeats) + ').')
   if (!isInt(draft.noProgressRounds) || draft.noProgressRounds < 0) fail('noProgressRounds', 'No-progress rounds must be a whole number, 0 or more.')
-  else if (isInt(draft.maxRounds) && draft.noProgressRounds > draft.maxRounds) fail('noProgressRounds', 'No-progress rounds cannot exceed the maximum rounds (' + String(draft.maxRounds) + ').')
+  else if (isInt(draft.maxRounds) && draft.maxRounds !== 0 && draft.noProgressRounds > draft.maxRounds) fail('noProgressRounds', 'No-progress rounds cannot exceed the maximum rounds (' + String(draft.maxRounds) + ').')
   if (!COUNCIL_SETTINGS_CHILD_EFFORTS.some(choice => choice[0] === draft.childReasoningEffort)) fail('childReasoningEffort', 'Choose a valid reasoning effort for council children.')
   if (!COUNCIL_SETTINGS_MODES.some(choice => choice[0] === draft.defaultMode)) fail('defaultMode', 'Choose a valid default review mode.')
   if (!COUNCIL_SETTINGS_CODE_REVIEW.some(choice => choice[0] === draft.codeReviewDefault)) fail('codeReviewDefault', 'Choose patch or apply for the code review default.')

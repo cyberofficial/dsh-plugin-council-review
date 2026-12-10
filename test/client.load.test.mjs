@@ -280,7 +280,38 @@ test('client bundle: builds cleanly, loads through __ModuleLoader__, registers s
     assert.match(html, /Open Council Room|in council|finished/u, 'tool row rendered no room affordance')
   }
 
-  // 6d. Room data path: render into jsdom and let the effect fetch the run list from the
+  // 6d. Settings maxRounds field accepts 0 (auto), defaults to 1 and explains auto.
+  if (deps?.JSDOM && deps?.ReactDOMClient) {
+    const settingsView = findRegistration(fake.registrations, d => d.name === 'settings.section')
+    const oldFetchSettings = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      config: {}, defaults: {}, catalog: [], allowedRoutes: null,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+    const settingsContainer = document.createElement('div')
+    document.body.append(settingsContainer)
+    const settingsRoot = deps.ReactDOMClient.createRoot(settingsContainer)
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    try {
+      const act = react.act ?? deps.ReactTestUtils?.act
+      const element = react.createElement(settingsView.component, {})
+      if (typeof act === 'function') await act(async () => { settingsRoot.render(element); await new Promise(resolve => setTimeout(resolve, 150)) })
+      else { settingsRoot.render(element); await new Promise(resolve => setTimeout(resolve, 150)) }
+      const maxRounds = settingsContainer.querySelector('input[aria-label="Maximum rounds"]')
+      assert.ok(maxRounds !== null, 'the Maximum rounds number field did not render')
+      assert.equal(maxRounds.getAttribute('min'), '0', 'the Maximum rounds field must accept 0 = auto')
+      assert.equal(maxRounds.value, '1', 'the client fallback default for maxRounds is 1')
+      assert.match(settingsContainer.textContent, /0 = the lead decides \(auto\)/u,
+        'the Maximum rounds hint must explain that 0 means the lead decides')
+      if (typeof act === 'function') await act(async () => { settingsRoot.unmount() })
+      else settingsRoot.unmount()
+    } finally {
+      settingsContainer.remove()
+      globalThis.fetch = oldFetchSettings
+      delete globalThis.IS_REACT_ACT_ENVIRONMENT
+    }
+  }
+
+  // 6e. Room data path: render into jsdom and let the effect fetch the run list from the
   // plugin API; the fake fetch returns a run payload and the component consumes it.
   const oldFetch = globalThis.fetch
   const fetchCalls = []

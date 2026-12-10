@@ -65,9 +65,10 @@ host before merging a patch. All fields are editable in Settings → Council Rev
     eligibleStopReasons: ['error'],
     eligibleCodes: ['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'EMPTY_RESPONSE', ...],
   }
-  maxRounds: 3,               // bounded round limit, 1..10
+  maxRounds: 1,               // bounded round limit, 0..10; 0 = lead decides (auto)
   concurrency: 3,             // max reviewer activations in flight, 1..maxSeats
-  noProgressRounds: 1,        // stop after this many rounds without revision progress
+  noProgressRounds: 1,        // stop after this many rounds without revision progress;
+                              // the noProgressRounds > maxRounds check is skipped when maxRounds is 0
   // Review mode used when the tool call omits `mode`.
   defaultMode: 'auto',        // 'proposal' | 'code' | 'qa' | 'auto'
   codeReviewDefault: 'patch', // 'patch' (read-only, return a patch) | 'apply' (needs authorizedPaths)
@@ -386,7 +387,8 @@ room when the row reaches its `start` phase. Signal chain: `exec.signal` forward
 AbortController registered in the active-run registry, so both the room's Cancel action
 (`POST /cancel`) and a cancelled turn abort the run — and the tool still returns a cancelled report.
 `settings.leadPlanning` defaults to `'local'` (deterministic plan, no lead child); `'model'` opts
-into a lead child turn. There is no slash command: DSH renders command rows only on history
+into a lead child turn, and an auto run (`maxRounds: 0`) always uses the lead child so it can choose
+the round count (§6b). There is no slash command: DSH renders command rows only on history
 refresh, which made long runs look silently stuck.
 
 (list is the union the host actually needs; keep it minimal and use `ctx.get(...)` for optional
@@ -412,7 +414,9 @@ Tool parameters (JSON schema):
     acceptance_criteria: { type: 'array', items: { type: 'string' } },
     mode: { type: 'string', enum: ['proposal', 'code', 'qa', 'auto'] },
     council_size: { type: 'integer', description: 'Odd seat count; omit to let the lead choose' },
-    rounds: { type: 'integer', description: 'Round limit override for this run' },
+    rounds: { type: 'integer', minimum: 0, maximum: 10,
+              description: 'Round limit override for this run; 0 = lead decides (auto); '
+                + 'default settings.maxRounds' },
     models: {
       type: 'object', additionalProperties: false,
       properties: {
@@ -473,6 +477,42 @@ step, and only rethrows (as a failed seat / blocked run) when the pool is still 
 budget. Cancellation during a wait propagates as run cancellation. Every other start error is
 terminal immediately.
 
+## 6b. Lead plan and auto rounds (host)
+
+`lib/host/run.js` owns the lead planning step and its structured-output schema:
+
+```js
+export const LEAD_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    council_size: { type: 'integer' },   // odd reviewer count inside the configured range
+    focus: { type: 'string' },
+    goal: { type: 'string' },
+    rounds: { type: 'integer' },         // chosen round count for an auto run
+    roundsReason: { type: 'string' },    // one-line reason for the chosen count
+  },
+  required: [],
+}
+```
+
+Rules:
+- `maxRounds: 0` requested on the run (from settings `maxRounds` or the tool `rounds` argument)
+  means **auto**. An auto run ALWAYS starts the model lead planning child, even when
+  `settings.leadPlanning === 'local'`, because the lead selects the round count for that run.
+- `readPlanRounds` parses the lead reply: only an integer `rounds` is usable, and it is clamped to
+  `1..10`. A missing, non-integer or otherwise unusable count is a fallback decision: `3` rounds
+  for `mode: 'code'`, `1` round for every other mode.
+- The decision lands on the run as the decided `maxRounds` (`1..10`), `roundsAuto: true` and
+  `roundsDecision: { source: 'lead'|'fallback', rounds, reason, decidedAt }`. `plan.rounds`,
+  `plan.roundsAuto` and `plan.roundsReason` expose the same values to the room (RunDetail, §7).
+- The decision emits exactly one timeline event with `phase: 'rounds-decided'`, naming the source,
+  the decided round count and the reason.
+- For an auto run the report's Rounds metadata line renders
+  `"<round> / <maxRounds> (auto: lead chose <maxRounds>)"`.
+- A non-auto run (`maxRounds >= 1`) keeps its configured limit, plans locally unless
+  `leadPlanning === 'model'`, and records `roundsAuto: false` with `roundsDecision: null`.
+
 ## 7. Plugin API routes (host → client)
 
 Base: `/api/plugins/dsh-plugin-council-review` — the FULL pathname passed to
@@ -490,9 +530,9 @@ GET  /config        -> { config,
                          allowedRoutes: [{provider, model}] | null, promptPlaceholders }
 POST /config        body { config?: partial, reset?: boolean } -> { config, saved: true }
 POST /cancel        body { runId } -> { cancelled: true, runId } | 400 | 404 (no active run)
-GET  /runs          -> { runs: [{ runId, title, status, round, maxRounds, createdAt, updatedAt,
-                                  sessionId, approved, mode, seats, totalWeight,
-                                  approvedWeight, openable, cancelled }] }
+GET  /runs          -> { runs: [{ runId, title, status, round, maxRounds, roundsAuto,
+                                  createdAt, updatedAt, sessionId, approved, mode, seats,
+                                  totalWeight, approvedWeight, openable, cancelled }] }
                      optional query: ?sessionId=<id> (filter) and/or ?runId=<id> (single detail)
 GET  /runs?runId=<id> -> { run: RunDetail }      (404 when unknown/expired)
 GET  /progress?runId=<id>&afterSeq=<n> -> { seq, events: [...] }   (poll; seq is a monotonically
@@ -503,14 +543,17 @@ RunDetail (also the client poll payload):
 {
   runId, title, status: 'planning'|'reviewing'|'compiling'|'revising'|'awaiting-vote'|
           'approved'|'changes-requested'|'round-limit'|'no-progress'|'blocked'|'cancelled',
-  mode, round, maxRounds, revision: { id, label, kind, target, length },
+  mode, round, maxRounds, roundsAuto,
+  roundsDecision: { source: 'lead'|'fallback', rounds, reason, decidedAt } | null,
+  revision: { id, label, kind, target, length },
   fallbacks: [{ at, round, role, seatId?, attempt, reason: 'error'|'timeout',
                 stopReason?, code?, from: { provider, model }, to: { provider, model } }],
   fallbackBudget: { used, limit },
   fallbackRoutes: { lead: [...], reviewer: [...], security: [...], compiler: [...], worker: [...] } | undefined,
   fallback: { loop, timeLimitSeconds, maxSwitches, maxRunSwitches, delayMs, sticky } | { enabled: false },
   directory,
-  plan: { councilSize, focus, goal, details, leadSession }, // details = complete lead plan text
+  plan: { councilSize, focus, goal, details, leadSession,   // details = complete lead plan text
+          rounds, roundsAuto, roundsReason },                // lead-chosen count for an auto run
   models: { lead: {…}, reviewer: {…}, security: {…}, compiler: {…}, worker: {…},
             agents: { [agentId]: {…} },   // resolved per-agent routes (absent = inherit reviewer)
             inherited: boolean, perRoleOverrides: {...} },
@@ -520,6 +563,7 @@ RunDetail (also the client poll payload):
   council: { size, totalWeight, threshold: 0.75,
              seats: [{ seatId, index, role, area, weight, kind, brief }] },
   seats: [{ seatId, index, role, area, name, agentId, weight, kind, status, model,
+             verdict: 'approve'|'reject'|null, findingsCount, votedAt,
              sessions: [{ round, revisionId, childSessionId, parentSessionId, mode, startedAt,
                           endedAt, available, route?, stopReason?,
                           live?, status? }] }],
@@ -528,7 +572,7 @@ RunDetail (also the client poll payload):
                  decision: 'approved'|'revise' }],
   compiler: { status, sessions: [...], outputPreview, findingCount, disagreements, unresolvedSecurity },
   worker: { status, sessions: [...], changeSummary, patch, stoppedAt },
-  timeline: [{ seq, at, phase, message, round, seatId? }],
+  timeline: [{ seq, at, phase, message, round, seatId? }],  // e.g. phase 'rounds-decided'
   report, startedAt, finishedAt, cancelledReason,
   background: boolean, completionDelivered: boolean,
 }
@@ -559,6 +603,12 @@ must treat `live === true` as the ONLY liveness signal (not the absence of `ende
   `awaiting-vote`) as `cancelled` and applies the same sweep (`closeLiveRecords`) before
   writing the record, so a restart never shows a live seat or desk that cannot finish.
 
+Live seat verdicts: `seats[].verdict`, `seats[].findingsCount` and `seats[].votedAt` are
+published as soon as the host accepts that seat's vote, before the round tally is computed, and
+are cleared when the next round starts. `seats[].status` stays `voted`; the room shows
+`Approve` / `Reject` on the seat pill immediately and a live partial count in the weighted
+vote panel while seats are still out.
+
 Seat model precedence (regular seat): explicit per-run `args.models.reviewer`
 (`explicitReviewerRoute: true`) > `models.agents[agentId]` for that seat's agent >
 `models.reviewer` (settings `roleModels.reviewer`, else inherited). The security seat is
@@ -580,6 +630,12 @@ no extra activations.
 - A `capacity-wait` timeline event is recorded once per step that waited for a free activation
   slot; `timeline[].seq` still strictly increases.
 - Every vote is fresh and tied to the revision it reviewed (`voteRounds[].revisionId`).
+- A seat's verdict is published on `seats[]` (`verdict`, `findingsCount`, `votedAt`) as soon as
+  its vote is accepted, before the round tally; those fields are cleared when the next round
+  starts. `seats[].status` remains `voted`.
+- An auto run never persists an undecided `maxRounds`: after planning, `maxRounds` is the decided
+  `1..10` count, `roundsAuto: true`, and `roundsDecision` records the source, the count and the
+  reason (§6b).
 - `seats[].status`: `idle` | `reviewing` | `voted` | `failed` | `done` | `cancelled`.
 - Seat order and seat identity never change across rounds; a new round adds sessions to each
   seat's `sessions[]`, it does not create new seats.
@@ -619,6 +675,9 @@ the boot part. It registers:
   security seat marked `2`, threshold from the tally (`approved: false` at exactly 75%),
   subtle transitions tied to `timeline` events, stable layout across rounds, keyboard list view
   for narrow screens (`role="list"`, arrow-key navigation), reduced-motion support.
+  A voted seat pill shows its live verdict (`Approve` / `Reject`) and findings count as soon as
+  the vote is accepted, the weighted tally shows a live partial count while seats are still
+  voting, and on an auto run the round indicator shows `auto` until the `rounds-decided` event.
 - Clicking a seat/desk opens the native read-only subagent chat for that seat+round via the
   PUBLIC client service (docs/RESEARCH-CLIENT.md B4):
   `ctx.sidebarRight.openResource('dsh-resource://subagentchat/session/' +

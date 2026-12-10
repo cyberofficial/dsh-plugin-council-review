@@ -342,6 +342,7 @@ test('e2e: two-round run, 75% rejected round 1, new revision approved round 2', 
     outcome: 'parse rc files without throwing on malformed input',
     mode: 'code',
     council_size: 3,
+    rounds: 2,
   }, executionContext())
 
   // 1. Run completed and approved on round 2.
@@ -535,23 +536,19 @@ test('e2e: failed reviewer keeps its seat weight in the denominator', async (t) 
   assert.equal(failedSeat.weight, 1, 'failed regular seat keeps weight 1')
 })
 
-test('e2e: default round limit stops with a round-limit report', async (t) => {
+test('e2e: default round limit of 1 stops after a single review', async (t) => {
   t.after(() => {
     try { rmSync(fakeHome, { recursive: true, force: true }) } catch { /* ignore */ }
   })
 
-  let revisionCounter = 0
   let seatCall = 0
   const harness = createHarness((record) => {
     const role = activationRole(record)
     if (role === 'lead') return { structured: { council_size: 3, focus: 'correctness,tests' } }
     if (role === 'compiler') return { structured: { brief: 'still broken' } }
-    if (role === 'worker') {
-      revisionCounter += 1
-      return { structured: { summary: `revision attempt ${revisionCounter}`, patch: `diff --git a/x b/x\n+try ${revisionCounter}\n` } }
-    }
+    if (role === 'worker') return { structured: { summary: 'revised', patch: 'diff --git a/x b/x\n+1\n' } }
     seatCall += 1
-    return { structured: { verdict: 'reject', summary: `reject ${seatCall % 3}`, findings: [{ id: `F${seatCall}`, seatId: 'seat-1' }] } }
+    return { structured: { verdict: 'reject', summary: `reject ${seatCall}`, findings: [{ id: `F${seatCall}`, seatId: 'seat-1' }] } }
   })
 
   const tool = await loadCouncilTool(harness)
@@ -561,15 +558,63 @@ test('e2e: default round limit stops with a round-limit report', async (t) => {
     council_size: 3,
   }, executionContext())
 
-  assert.equal(value.rounds, 3, `default maxRounds must be 3, got ${value.rounds}`)
+  assert.equal(value.rounds, 1, `shipped default maxRounds must be 1, got ${value.rounds}`)
   assert.equal(value.status, 'round-limit', `expected round-limit, got ${value.status}`)
   const record = readRunRecord(value.runId)
-  assert.equal(record.voteRounds.length, 3, 'default round limit should persist 3 vote rounds')
-  for (const round of record.voteRounds) {
-    assert.equal(round.tally.approved, false, 'rejecting rounds must not approve')
-  }
+  assert.equal(record.voteRounds.length, 1, 'default round limit should persist exactly 1 vote round')
+  assert.equal(record.voteRounds[0].tally.approved, false, 'a rejecting round must not approve')
+  // A single review never compiles or revises: only the three seats run.
+  const roles = harness.activations.map(activation => activationRole(activation))
+  assert.equal(roles.filter(role => role === 'reviewer' || role === 'security').length, 3,
+    `single review should run 3 seats, got ${roles.join(',')}`)
+  assert.equal(roles.includes('compiler'), false, 'a 1-round default limit must not compile')
+  assert.equal(roles.includes('worker'), false, 'a 1-round default limit must not revise')
   assert.match(String(value.report), /round[- ]limit/iu)
 })
+
+test('e2e: auto rounds let the lead choose 2 and the run votes twice', async (t) => {
+  t.after(() => {
+    try { rmSync(fakeHome, { recursive: true, force: true }) } catch { /* ignore */ }
+  })
+
+  let seatCall = 0
+  const harness = createHarness((record) => {
+    const role = activationRole(record)
+    if (role === 'lead') {
+      return { structured: { council_size: 3, focus: 'correctness', rounds: 2, roundsReason: 'one revision expected' } }
+    }
+    if (role === 'compiler') return { structured: { brief: 'fix the round-1 findings' } }
+    if (role === 'worker') return { structured: { summary: 'revised once', patch: 'diff --git a/x b/x\n+1\n' } }
+    seatCall += 1
+    const round = Math.ceil(seatCall / 3)
+    return round === 1
+      ? { structured: { verdict: 'reject', summary: 'needs one revision', findings: [{ id: `F${seatCall}`, seatId: 'seat-1' }] } }
+      : { structured: { verdict: 'approve', summary: 'revision addressed the findings', findings: [] } }
+  })
+
+  const tool = await loadCouncilTool(harness)
+  const value = await execute(tool, {
+    proposal: 'p',
+    outcome: 'o',
+    council_size: 3,
+    rounds: 0,
+  }, executionContext())
+
+  assert.equal(value.rounds, 2, `auto lead chose 2 rounds, run did ${value.rounds}`)
+  assert.equal(value.status, 'approved')
+  const record = readRunRecord(value.runId)
+  assert.equal(record.roundsAuto, true, 'the persisted record must flag auto rounds')
+  assert.equal(record.maxRounds, 2, 'the lead decision must replace the auto sentinel')
+  assert.deepEqual(record.roundsDecision && record.roundsDecision.rounds, 2)
+  assert.equal(record.voteRounds.length, 2, `expected exactly 2 vote rounds, got ${record.voteRounds.length}`)
+  assert.equal(record.voteRounds[0].decision, 'revise')
+  assert.equal(record.voteRounds[1].decision, 'approved')
+  // Auto runs always consult the lead child, even with local lead planning.
+  const leadCalls = harness.activations.filter(activation => activationRole(activation) === 'lead')
+  assert.equal(leadCalls.length, 1, 'auto rounds must activate the lead planning child once')
+  assert.match(String(value.report), /auto: lead chose 2/u)
+})
+
 
 test('e2e: cancellation disposes children and returns a cancelled report', async (t) => {
   t.after(() => {

@@ -126,7 +126,7 @@ forever.
 | `acceptance_criteria` | string[] | no | — | Concrete criteria the revision is judged against. |
 | `mode` | `proposal` \| `code` \| `qa` \| `auto` | no | settings `defaultMode` (`auto`) | Review mode. `code` uses the code path (patch by default). |
 | `council_size` | integer | no | settings `defaultSeats` (0 = lead chooses) | Odd seat count; bounded by `minSeats`/`maxSeats`. |
-| `rounds` | integer | no | settings `maxRounds` (3) | Round limit override for this run. |
+| `rounds` | integer | no | settings `maxRounds` (1) | Round limit override for this run; `0` lets the lead decide (auto). `1` = single review; `2-10` = review and revision loop. |
 | `models` | object | no | inherits the active model | Per-role route overrides: `lead`, `reviewer`, `security`, `compiler`, `worker`; each `{provider, model, reasoning_effort?}`. |
 | `agents` | string[] | no | every enabled agent | Seat-agent ids from Settings to seat this council, in order. Omit to seat every enabled agent; an unknown or disabled id fails the call before any child starts. |
 | `authorized_paths` | string[] | no | — | Files/directories the worker may edit when `mode: "apply"`. |
@@ -145,15 +145,16 @@ Live run status while the council is working: `planning`, `reviewing`,
 | Status | Meaning |
 | --- | --- |
 | `approved` | The final vote cleared the lock: `approvedWeight * 4 > totalWeight * 3`. |
-| `round-limit` | `maxRounds` was reached without approval. |
+| `round-limit` | `maxRounds` rounds were reached without approval (auto-chosen round counts included). |
 | `no-progress` | `noProgressRounds` consecutive rounds produced no revision progress. |
 | `blocked` | The run could not proceed (for example no usable revision / activation failure). |
 | `cancelled` | The calling session aborted the run. A cancelled run still returns a report. |
 
 A rejected round does not end the run by itself: the run continues to the
-compiler and worker, and the next round votes on the new revision. A rejected
-revision is shown per round in the report; only the run's final status is one of
-the five above.
+compiler and worker, and the next round votes on the new revision, but only
+while rounds remain (with the default `maxRounds: 1` the run ends after the first
+review). A rejected revision is shown per round in the report; only the run's
+final status is one of the five above.
 
 The report is markdown with these sections, in order: status; revision reviewed
 (id, mode, target); models used per role; council roster (seat, area, weight,
@@ -245,7 +246,8 @@ itself. Council approval is a recommendation.
   role/area, the model that actually served it, status and weight; a working seat
   shows a `live` pill and `reviewing · live`, a seat that switched models carries a
   `fallback` pill, and the security seat is marked with weight `2` and its security
-  priority.
+  priority. A seat that has voted shows its verdict immediately (`Approve` /
+  `Reject`) plus its findings count, before the round tally.
 - **Live seat chat** — a seat records its child session as soon as DSH starts the
   activation, so a reviewer that is still working already has an address. Clicking
   it opens the native read-only subagent transcript in the right sidebar, which
@@ -257,9 +259,11 @@ itself. Council approval is a recommendation.
   not only after it settles.
 - **Weighted tally** — the last round's `approvedWeight` / `totalWeight` and
   ratio, straight from the host tally. It never renders "approved" unless the
-  strict lock passed (exactly 75% is not approved).
+  strict lock passed (exactly 75% is not approved). While seats are still voting
+  it shows a live partial count of the votes accepted so far.
 - **Round indicator** — the current round/`maxRounds`, with the per-round vote
-  record from the persisted run.
+  record from the persisted run. On an auto run it shows `auto` for the round
+  limit until the lead decides the count.
 - **Seat history panel** — click a seat or desk to open its read-only history:
   model, a per-seat round switcher, and that round's **native DSH subagent chat**
   opened in the right sidebar (child session mode `continuable`). The room
@@ -307,7 +311,7 @@ by default).
 | `securitySeatRequired` | `true` | When on, one dedicated security seat carries `securityWeight`. When off, no security seat is seated: every seat weighs 1 and the seat count stays odd, so the weighted lock cannot tie 50/50. |
 | `fallback` | off | Optional ordered model fallback for council children — see [Model fallback](#model-fallback). |
 | `background` | foreground, cap 64 | Background councils: the tool returns immediately and the report arrives as a chat message; see [Background councils](#background-councils). |
-| `maxRounds` | `3` | Bounded round limit, 1..10. |
+| `maxRounds` | `1` | Bounded round limit, 0..10. `0` = the lead decides (auto). `1` = single review. `2-10` = review and revision collaboration loop. |
 | `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. DSH still caps live children per agent tree, so a seat above that shared cap waits for a slot instead of failing. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
 
@@ -455,7 +459,10 @@ timeout**: a seat runs until it finishes or you cancel the run.
 council deterministically — explicit `council_size`, else `defaultSeats`, else 3 for
 proposal/QA and 5 for code, clamped to the odd min/max range — so the command
 answers in milliseconds. `model` opts back into one lead child turn for the plan
-(slower, one extra model call). Set it in the profile patch layer:
+(slower, one extra model call). `maxRounds: 0` (auto) forces that lead child for
+the run even when `leadPlanning` is `local`, because the lead returns the round
+count it plans; when the reply has no usable count the fallback is 3 for code
+mode and 1 otherwise. Set it in the profile patch layer:
 
 ```yaml
 - id: plugin-council-review

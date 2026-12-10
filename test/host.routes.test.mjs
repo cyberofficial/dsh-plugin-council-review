@@ -232,7 +232,7 @@ test('GET /runs lists summaries, filters by sessionId, and returns run detail by
     assert.equal(listed.runs.length, 2)
     assert.deepEqual(Object.keys(listed.runs[0]).sort(), [
       'approved', 'approvedWeight', 'background', 'cancelled', 'completionDelivered', 'createdAt', 'finishedAt', 'maxRounds', 'mode', 'openable',
-      'round', 'runId', 'seats', 'sessionId', 'status', 'title', 'totalWeight', 'updatedAt',
+      'round', 'roundsAuto', 'runId', 'seats', 'sessionId', 'status', 'title', 'totalWeight', 'updatedAt',
     ].sort())
     assert.equal(listed.runs[0].runId, secondId, 'newest first')
     assert.equal(listed.runs[0].status, 'round-limit')

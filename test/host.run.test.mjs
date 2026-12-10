@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { CAPACITY_RETRY_POLICY, acceptVote, runCouncil, SEAT_SESSION_MODE } from '../lib/host/run.js'
+import {
+  AUTO_ROUNDS, CAPACITY_RETRY_POLICY, MAX_ROUNDS, acceptVote, readPlanRounds, resolveRunOptions, runCouncil, SEAT_SESSION_MODE,
+} from '../lib/host/run.js'
 import {
   finalizeInterruptedRuns, newRunId, runFile, writeRun,
 } from '../lib/host/run-store.js'
@@ -987,6 +989,307 @@ test('an agent seat falls back to the configured route; the switch records the a
     assert.equal(sessions[0].stopReason, 'error')
     assert.equal(sessions[1].route.model, 'm1')
     assert.equal(sessions[1].stopReason, 'completed')
+  } finally {
+    await cleanup()
+  }
+})
+
+/** Every round rejects: the run can only end at the round limit. */
+function rejectEveryRound(call) {
+  const parsed = parseLabel(call.label)
+  if (parsed === undefined) return { text: '' }
+  if (parsed.role === 'reviewer' || parsed.role === 'security') {
+    return { structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] } }
+  }
+  if (parsed.role === 'compiler') return { structured: { brief: `brief r${parsed.round}` } }
+  return { structured: { changeSummary: `round ${parsed.round} change` } }
+}
+
+/** Round 1 rejects, later rounds approve; worker text differs per round. */
+function reviseOnceOutputs(call) {
+  const parsed = parseLabel(call.label)
+  if (parsed === undefined) return { text: '' }
+  if (parsed.role === 'reviewer' || parsed.role === 'security') {
+    return parsed.round >= 2
+      ? { structured: { verdict: 'approve', findings: [] } }
+      : { structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] } }
+  }
+  if (parsed.role === 'compiler') return { structured: { brief: `brief r${parsed.round}` } }
+  if (parsed.role === 'worker') return { structured: { changeSummary: `round ${parsed.round} change` } }
+  return { text: '' }
+}
+
+test('readPlanRounds prefers payload rounds, clamps, and falls back by mode', () => {
+  assert.equal(AUTO_ROUNDS, 0)
+  assert.equal(MAX_ROUNDS, 10)
+  const proposal = { mode: 'proposal' }
+  assert.deepEqual(readPlanRounds({ structured: { rounds: 2 }, text: '', run: proposal }), {
+    rounds: 2, reason: null, source: 'rounds',
+  })
+  assert.deepEqual(readPlanRounds({ structured: { maxRounds: 4 }, text: '', run: proposal }), {
+    rounds: 4, reason: null, source: 'maxRounds',
+  })
+  // payload.rounds wins over payload.maxRounds and over the free text.
+  assert.equal(readPlanRounds({ structured: { rounds: 2, maxRounds: 5 }, text: 'rounds: 7', run: proposal }).rounds, 2)
+  // Trunc and clamp to 1..MAX_ROUNDS.
+  assert.equal(readPlanRounds({ structured: { rounds: 99 }, text: '', run: proposal }).rounds, MAX_ROUNDS)
+  assert.equal(readPlanRounds({ structured: { rounds: 0 }, text: '', run: proposal }).rounds, 1)
+  assert.equal(readPlanRounds({ structured: { rounds: -4 }, text: '', run: proposal }).rounds, 1)
+  // A text mention is the last usable source.
+  const textOnly = readPlanRounds({ structured: null, text: 'I choose rounds: 2 for this one', run: proposal })
+  assert.equal(textOnly.rounds, 2)
+  assert.equal(textOnly.source, 'text')
+  // The reason is optional and truncated to 280 characters.
+  const longReason = { rounds: 2, roundsReason: 'x'.repeat(300) }
+  assert.equal(readPlanRounds({ structured: longReason, text: '', run: proposal }).reason.length, 280)
+  // Missing or malformed values fall back deterministically by mode.
+  assert.deepEqual(readPlanRounds({ structured: {}, text: 'no decision', run: proposal }), {
+    rounds: 1, reason: null, source: 'fallback',
+  })
+  assert.deepEqual(readPlanRounds({ structured: { rounds: 'lots' }, text: '', run: proposal }), {
+    rounds: 1, reason: null, source: 'fallback',
+  })
+  assert.deepEqual(readPlanRounds({ structured: {}, text: '', run: { mode: 'code' } }), {
+    rounds: 3, reason: null, source: 'fallback',
+  })
+  // resolveRunOptions: 0 is the auto sentinel and the range is 0..10.
+  const settings = defaultSettings()
+  assert.equal(resolveRunOptions({
+    args: { proposal: 'p', outcome: 'o', rounds: 0 }, settings,
+  }).maxRounds, AUTO_ROUNDS)
+  assert.throws(() => resolveRunOptions({
+    args: { proposal: 'p', outcome: 'o', rounds: 11 }, settings,
+  }), /rounds must be an integer between 0 and 10 \(0 = auto\)/)
+})
+
+test('auto rounds: leadPlanning local still runs the lead child; rounds 1 is a single review', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'lead') {
+          return { structured: { council_size: 3, rounds: 1, roundsReason: 'review-only' } }
+        }
+        return rejectEveryRound(call)
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3, rounds: 0 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+    })
+
+    assert.equal(result.status, 'round-limit')
+    assert.equal(result.rounds, 1)
+    assert.equal(result.run.maxRounds, 1, 'the lead decision replaces the auto sentinel')
+    assert.equal(result.run.roundsAuto, true)
+    assert.equal(result.run.voteRounds.length, 1)
+
+    assert.equal(result.run.roundsDecision.source, 'lead')
+    assert.equal(result.run.roundsDecision.rounds, 1)
+    assert.equal(result.run.roundsDecision.reason, 'review-only')
+    assert.equal(typeof result.run.roundsDecision.decidedAt, 'string')
+    const roundsEvent = result.run.timeline.find(event => event.phase === 'rounds-decided')
+    assert.ok(roundsEvent !== undefined, 'the room gets a rounds-decided event')
+    assert.equal(roundsEvent.rounds, 1)
+    assert.match(roundsEvent.message, /lead chose 1 round\(s\) \(auto\)/)
+
+    assert.equal(result.run.plan.rounds, 1)
+    assert.equal(result.run.plan.roundsAuto, true)
+    assert.equal(result.run.plan.roundsReason, 'review-only')
+    assert.match(result.run.plan.details, /Rounds: 1 \(auto - lead decided\)/)
+    assert.match(result.report, /auto: lead chose 1/)
+
+    // Auto rounds always consult the lead child, even with local lead planning.
+    assert.equal(calls.filter(call => parseLabel(call.label)?.role === 'lead').length, 1)
+    assert.equal(calls.some(call => parseLabel(call.label)?.role === 'compiler'), false)
+    assert.equal(calls.some(call => parseLabel(call.label)?.role === 'worker'), false)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('auto rounds: a lead decision of 2 produces exactly two vote rounds', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'lead') return { structured: { council_size: 3, rounds: 2 } }
+        return reviseOnceOutputs(call)
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+    })
+    assert.equal(result.status, 'approved')
+    assert.equal(result.rounds, 2)
+    assert.equal(result.run.maxRounds, 2)
+    assert.equal(result.run.voteRounds.length, 2)
+    assert.equal(result.run.voteRounds[0].decision, 'revise')
+    assert.equal(result.run.voteRounds[1].decision, 'approved')
+    assert.equal(result.run.roundsDecision.source, 'lead')
+    assert.equal(result.run.roundsDecision.reason, null)
+    assert.equal(calls.filter(call => parseLabel(call.label)?.role === 'lead').length, 1)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('auto rounds: missing or malformed lead rounds fall back to 1 for a proposal', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const decisions = [
+      { council_size: 3 },
+      { council_size: 3, rounds: 'lots' },
+    ]
+    let decisionIndex = 0
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'lead') return { structured: decisions[decisionIndex++] }
+        return rejectEveryRound(call)
+      },
+    })
+    for (let attempt = 0; attempt < decisions.length; attempt += 1) {
+      const result = await runCouncil({
+        ctx,
+        agent: fakeAgent(),
+        args: { proposal: 'p', outcome: 'o', council_size: 3, rounds: 0 },
+        config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+      })
+      assert.equal(result.status, 'round-limit')
+      assert.equal(result.rounds, 1)
+      assert.equal(result.run.maxRounds, 1)
+      assert.equal(result.run.roundsDecision.source, 'fallback')
+      assert.equal(result.run.roundsDecision.rounds, 1)
+    }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('auto rounds: a code plan with no usable rounds falls back to 3', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'lead') return { structured: { council_size: 3 } }
+        return rejectEveryRound(call)
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3, mode: 'code', diff: '--- a\n+++ b', rounds: 0 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+    })
+    assert.equal(result.status, 'round-limit')
+    assert.equal(result.rounds, 3)
+    assert.equal(result.run.maxRounds, 3)
+    assert.equal(result.run.voteRounds.length, 3)
+    assert.equal(result.run.roundsDecision.source, 'fallback')
+    assert.equal(result.run.roundsDecision.rounds, 3)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('auto rounds: an explicit rounds argument beats settings maxRounds 0', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls } = makeCtx({ outputs: reviseOnceOutputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3, rounds: 2 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+    })
+    assert.equal(result.status, 'approved')
+    assert.equal(result.rounds, 2)
+    assert.equal(result.run.maxRounds, 2)
+    assert.equal(result.run.roundsAuto, false, 'a fixed limit is not an auto run')
+    assert.equal(result.run.roundsDecision, null)
+    assert.equal(calls.some(call => parseLabel(call.label)?.role === 'lead'), false,
+      'a fixed limit keeps local planning local')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('live seat verdicts show while another seat is pending and clear at the next round', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const seatTwoGate = gate()
+    const seatOneRoundTwoGate = gate()
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role === 'reviewer' || parsed.role === 'security') {
+          if (parsed.round === 1 && parsed.seatId === 'seat-2') {
+            return {
+              structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] },
+              defer: seatTwoGate.promise,
+            }
+          }
+          if (parsed.round === 2 && parsed.seatId === 'seat-1') {
+            return { structured: { verdict: 'approve', findings: [] }, defer: seatOneRoundTwoGate.promise }
+          }
+          return parsed.round >= 2
+            ? { structured: { verdict: 'approve', findings: [] } }
+            : { structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] } }
+        }
+        if (parsed.role === 'compiler') return { structured: { brief: `brief r${parsed.round}` } }
+        if (parsed.role === 'worker') return { structured: { changeSummary: `round ${parsed.round} change` } }
+        return { text: '' }
+      },
+    })
+    let runRef
+    const pending = runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 2, concurrency: 3 } },
+      onStarted: ({ run }) => { runRef = run },
+    })
+    const seatOf = seatId => (Array.isArray(runRef?.seats) ? runRef.seats : []).find(seat => seat.seatId === seatId)
+
+    // Round 1: seat-1 published its verdict while seat-2 is still reviewing.
+    await waitFor(() => seatOf('seat-1')?.status === 'voted' && seatOf('seat-2')?.status === 'reviewing')
+    assert.equal(seatOf('seat-1').verdict, 'reject')
+    assert.equal(seatOf('seat-1').findingsCount, 1)
+    assert.equal(typeof seatOf('seat-1').votedAt, 'string')
+    assert.equal(seatOf('seat-2').verdict, null, 'a pending seat has no verdict yet')
+    assert.equal(seatOf('seat-2').findingsCount, null)
+
+    seatTwoGate.release()
+    // Round 2 starts by clearing every live verdict; seat-1 is held open again.
+    await waitFor(() => runRef?.round === 2 && seatOf('seat-1')?.status === 'reviewing')
+    assert.equal(seatOf('seat-1').verdict, null, 'the next round clears the previous verdict')
+    assert.equal(seatOf('seat-1').findingsCount, null)
+    assert.equal(seatOf('seat-1').votedAt, null)
+
+    // A round-2 verdict is published live on the seats that already voted.
+    await waitFor(() => seatOf('seat-2')?.status === 'voted' && seatOf('seat-2')?.verdict === 'approve')
+    assert.equal(seatOf('seat-2').findingsCount, 0)
+    assert.equal(typeof seatOf('seat-2').votedAt, 'string')
+
+    seatOneRoundTwoGate.release()
+    const result = await pending
+    assert.equal(result.status, 'approved')
+    for (const seat of result.run.seats) {
+      assert.equal(seat.status, 'voted')
+      assert.equal(seat.verdict, 'approve')
+      assert.equal(seat.findingsCount, 0)
+      assert.equal(typeof seat.votedAt, 'string')
+    }
   } finally {
     await cleanup()
   }

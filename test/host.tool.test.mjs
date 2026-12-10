@@ -183,6 +183,25 @@ test('execute returns the contract result keys and completes a one-round approva
   }
 })
 
+test('rounds 0 is accepted: auto always consults the lead child for the limit', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls } = makeCtx()
+    await apply(ctx, { home })
+    const value = await ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', rounds: 0 },
+      { agent: fakeAgent(), signal: new AbortController().signal },
+    )
+    assert.equal(value.status, 'approved')
+    // The scripted lead returns no rounds, so the proposal fallback is 1 round.
+    assert.equal(value.rounds, 1)
+    assert.equal(calls.filter(call => parseLabel(call.label)?.role === 'lead').length, 1,
+      'auto rounds run the lead planning child even with settings.leadPlanning local')
+  } finally {
+    await cleanup()
+  }
+})
+
 test('execute rejects without a calling agent before any activation', async () => {
   const { home, cleanup } = await makeHome()
   try {
@@ -210,7 +229,7 @@ test('invalid arguments are rejected before any activation', async () => {
     )
     await assert.rejects(
       ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o', rounds: 99 }, exec),
-      /rounds must be an integer between 1 and 10/,
+      /rounds must be an integer between 0 and 10 \(0 = auto\)/,
     )
     await assert.rejects(
       ctx.toolDefinition.execute({ proposal: 'p', outcome: 'o', mode: 'code', council_size: 9 }, exec),

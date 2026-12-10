@@ -237,7 +237,7 @@ test('plugin load: apply registers the council_review tool, routes and schema', 
   assert.equal(defaults.minSeats, 3, 'default minSeats must be 3')
   assert.equal(defaults.maxSeats, 7, 'default maxSeats must be 7')
   assert.equal(defaults.securityWeight, 2, 'default securityWeight must be 2')
-  assert.equal(defaults.maxRounds, 3, 'default maxRounds must be 3')
+  assert.equal(defaults.maxRounds, 1, 'default maxRounds must be 1')
   assert.equal(defaults.concurrency, 3, 'default concurrency must be 3')
   assert.equal(defaults.defaultMode, 'auto', 'default defaultMode must be auto')
   assert.equal(defaults.codeReviewDefault, 'patch', 'default code review must be read-only patch')

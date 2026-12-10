@@ -357,3 +357,26 @@ test('reviewer and security prompts name the seat agent, falling back to the are
   const security = buildReviewerPrompt({ seat: securitySeat, run: { runId: 'r', proposal: 'p' }, round: 1 })
   assert.match(security, /Seat agent: security\./)
 })
+
+test('lead prompt carries a manual rounds policy fixed by the user', () => {
+  assert.ok(PROMPT_PLACEHOLDERS.lead.includes('roundsPolicy'),
+    'PROMPT_PLACEHOLDERS.lead must list the new roundsPolicy placeholder')
+  assert.match(DEFAULT_PROMPTS.lead, /\{\{roundsPolicy\}\}/)
+  assert.doesNotMatch(DEFAULT_PROMPTS.lead, /Plan at most \{\{maxRounds\}\} rounds/)
+
+  const prompt = buildLeadPlanPrompt({ run: RUN })
+  assert.match(prompt, /Rounds policy: plan at most 3 rounds \(fixed by the user\)\./u)
+  assert.doesNotMatch(prompt, /auto: choose 1/u)
+  assert.ok(!prompt.includes('{{'))
+})
+
+test('lead prompt switches to the auto rounds policy and keeps maxRounds numeric', () => {
+  const prompt = buildLeadPlanPrompt({ run: { ...RUN, roundsAuto: true, maxRounds: 0 } })
+  assert.match(prompt,
+    /Rounds policy: auto: choose 1 for a review-only council; choose 2-10 only when edits or revision rounds are useful\./u)
+  // The JSON example teaches the lead to return both new fields.
+  assert.match(prompt, /"rounds":1,"roundsReason":"review-only"/u)
+  // Auto mode advertises the hard ceiling as a number, never a placeholder.
+  assert.match(prompt, /\[3, 7\]/u)
+  assert.ok(!prompt.includes('{{'))
+})
