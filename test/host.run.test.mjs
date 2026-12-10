@@ -3,8 +3,10 @@
  * Covers: two-round flow, compiler evidence/attribution preservation, revision
  * change + fresh votes, cancellation mid-round, round exhaustion, no-progress,
  * failed reviewer weight, duplicate/stale vote admission, model capture freeze,
- * persistence/reload, the read-only patch default, and the live seat/desk
- * session records the Council Room opens while a child is still working.
+ * persistence/reload, the read-only patch default, the live seat/desk session
+ * records the Council Room opens while a child is still working, and the
+ * transient shared-pool capacity rejection (wait for a slot, honour
+ * cancellation, bounded fallback).
  */
 
 import assert from 'node:assert/strict'
@@ -13,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { acceptVote, runCouncil, SEAT_SESSION_MODE } from '../lib/host/run.js'
+import { CAPACITY_RETRY_POLICY, acceptVote, runCouncil, SEAT_SESSION_MODE } from '../lib/host/run.js'
 import {
   finalizeInterruptedRuns, newRunId, runFile, writeRun,
 } from '../lib/host/run-store.js'
@@ -39,6 +41,25 @@ async function waitFor(predicate, timeoutMs = 2000) {
   }
 }
 
+/** Capacity-shaped rejection matching the harness `SubagentError`. */
+function capacityError(label) {
+  const error = new Error(`subagent limit reached (active child limit: 8); wait for an existing child to finish (${label})`)
+  error.name = 'SubagentError'
+  error.code = 'ACTIVATION_LIMIT_REACHED'
+  return error
+}
+
+/** Run `body` with shrunk capacity-retry timings, restoring the policy after. */
+async function withFastCapacityPolicy(timings, body) {
+  const saved = { ...CAPACITY_RETRY_POLICY }
+  Object.assign(CAPACITY_RETRY_POLICY, timings)
+  try {
+    return await body()
+  } finally {
+    Object.assign(CAPACITY_RETRY_POLICY, saved)
+  }
+}
+
 /** Parse the deterministic activation label. */
 function parseLabel(label) {
   const match = /^council-review (\S+) r(\d+) (lead|reviewer|security|compiler|worker)(?: (\S+))?$/.exec(String(label))
@@ -47,8 +68,9 @@ function parseLabel(label) {
 }
 
 /** Build a stub Context with scripted activations. */
-function makeCtx({ outputs, sessionRoutes = null, startError = null, onStart = null } = {}) {
+function makeCtx({ outputs, sessionRoutes = null, startError = null, startFailure = null, onStart = null } = {}) {
   const calls = []
+  const attempts = []
   const created = []
   const disposals = []
   let counter = 0
@@ -63,6 +85,11 @@ function makeCtx({ outputs, sessionRoutes = null, startError = null, onStart = n
     },
     subagents: {
       async startActivation(request) {
+        attempts.push(request)
+        if (startFailure !== null) {
+          const failure = startFailure(request)
+          if (failure !== undefined) throw failure
+        }
         if (startError !== null && startError(request) === true) {
           throw new Error(`activation refused for ${request.label}`)
         }
@@ -100,7 +127,7 @@ function makeCtx({ outputs, sessionRoutes = null, startError = null, onStart = n
       return ctx[serviceName]
     },
   }
-  return { ctx, calls, created, disposals }
+  return { ctx, calls, attempts, created, disposals }
 }
 
 /** Fake calling agent with an active route. */
@@ -596,7 +623,7 @@ test('identical revision summaries stop the run with no-progress', async () => {
 test('a failed reviewer keeps its seat weight in the denominator', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx } = makeCtx({
+    const { ctx, attempts } = makeCtx({
       startError(request) {
         return parseLabel(request.label)?.seatId === 'seat-2'
       },
@@ -626,6 +653,143 @@ test('a failed reviewer keeps its seat weight in the denominator', async () => {
     const failedSeat = result.run.seats.find(seat => seat.seatId === 'seat-2')
     assert.equal(failedSeat.status, 'failed')
     assert.ok(typeof failedSeat.failedReason === 'string' && failedSeat.failedReason.length > 0)
+    // A genuine failure is terminal: it is not retried like a full shared pool.
+    assert.equal(attempts.filter(request => parseLabel(request.label)?.seatId === 'seat-2').length, 1)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a capacity-rejected start waits for a free subagent slot instead of failing the seat', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    await withFastCapacityPolicy({ initialDelayMs: 5, maxDelayMs: 10, budgetMs: 500 }, async () => {
+      let refusals = 0
+      const { ctx } = makeCtx({
+        startFailure(request) {
+          if (parseLabel(request.label)?.seatId === 'seat-2' && refusals < 2) {
+            refusals += 1
+            return capacityError(request.label)
+          }
+          return undefined
+        },
+        outputs(call) {
+          const parsed = parseLabel(call.label)
+          if (parsed === undefined) return { text: '' }
+          if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+          if (parsed.role === 'reviewer' || parsed.role === 'security') {
+            return { structured: { verdict: 'approve', findings: [] } }
+          }
+          if (parsed.role === 'compiler') return { structured: { brief: 'brief' } }
+          return { structured: { changeSummary: 'changes' } }
+        },
+      })
+      const result = await runCouncil({
+        ctx,
+        agent: fakeAgent(),
+        args: { proposal: 'p', outcome: 'o' },
+        config: { home, settings: { ...defaultSettings(), maxRounds: 1 } },
+      })
+
+      // The rejected seat still ran, voted, and the run reached its verdict.
+      assert.equal(result.status, 'approved')
+      assert.equal(result.run.seats.every(seat => seat.status === 'voted'), true)
+      const seat2 = result.run.seats.find(seat => seat.seatId === 'seat-2')
+      assert.equal(seat2.sessions.length, 1)
+      assert.equal(seat2.failedReason, undefined)
+      assert.equal(refusals, 2, 'the seat was retried until a slot freed')
+      const waitEvent = result.run.timeline.find(event => event.phase === 'capacity-wait')
+      assert.ok(waitEvent !== undefined, 'the room can see the wait')
+      assert.equal(waitEvent.seatId, 'seat-2')
+      assert.equal(result.run.voteRounds[0].tally.missingWeight, 0)
+    })
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a seat that stays capacity-blocked fails with the wait reason after the retry budget', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    await withFastCapacityPolicy({ initialDelayMs: 5, maxDelayMs: 10, budgetMs: 20 }, async () => {
+      let attemptsSeat2 = 0
+      const { ctx } = makeCtx({
+        startFailure(request) {
+          if (parseLabel(request.label)?.seatId !== 'seat-2') return undefined
+          attemptsSeat2 += 1
+          return capacityError(request.label)
+        },
+        outputs(call) {
+          const parsed = parseLabel(call.label)
+          if (parsed === undefined) return { text: '' }
+          if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+          if (parsed.role === 'reviewer' || parsed.role === 'security') {
+            return { structured: { verdict: 'approve', findings: [] } }
+          }
+          if (parsed.role === 'compiler') return { structured: { brief: 'brief' } }
+          return { structured: { changeSummary: 'changes' } }
+        },
+      })
+      const result = await runCouncil({
+        ctx,
+        agent: fakeAgent(),
+        args: { proposal: 'p', outcome: 'o' },
+        config: { home, settings: { ...defaultSettings(), maxRounds: 1 } },
+      })
+
+      // The stuck seat is reported, keeps its weight, and the run still finishes.
+      assert.equal(result.status, 'round-limit')
+      assert.ok(attemptsSeat2 > 1, 'the start was retried before giving up')
+      const seat2 = result.run.seats.find(seat => seat.seatId === 'seat-2')
+      assert.equal(seat2.status, 'failed')
+      assert.match(seat2.failedReason, /no subagent slot became free within \d+s/)
+      assert.match(seat2.failedReason, /subagent limit reached/)
+      assert.equal(result.run.voteRounds[0].tally.missingWeight, 1)
+    })
+  } finally {
+    await cleanup()
+  }
+})
+
+test('cancelling during a capacity wait cancels the run instead of failing the seat', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const controller = new AbortController()
+    await withFastCapacityPolicy({ initialDelayMs: 20, maxDelayMs: 20, budgetMs: 5_000 }, async () => {
+      let refusals = 0
+      const { ctx } = makeCtx({
+        startFailure(request) {
+          if (parseLabel(request.label)?.seatId !== 'seat-2') return undefined
+          refusals += 1
+          if (refusals === 1) {
+            // Abort once the seat is already waiting between retries.
+            setTimeout(() => controller.abort('user cancelled while waiting for a slot'), 0)
+          }
+          return capacityError(request.label)
+        },
+        outputs(call) {
+          const parsed = parseLabel(call.label)
+          if (parsed === undefined) return { text: '' }
+          if (parsed.role === 'lead') return { structured: { council_size: 3 } }
+          if (parsed.role === 'reviewer' || parsed.role === 'security') {
+            return { structured: { verdict: 'approve', findings: [] } }
+          }
+          if (parsed.role === 'compiler') return { structured: { brief: 'brief' } }
+          return { structured: { changeSummary: 'changes' } }
+        },
+      })
+      const result = await runCouncil({
+        ctx,
+        agent: fakeAgent(),
+        args: { proposal: 'p', outcome: 'o' },
+        config: { home, settings: { ...defaultSettings(), maxRounds: 1 } },
+        signal: controller.signal,
+      })
+      assert.equal(result.status, 'cancelled')
+      assert.match(result.run.cancelledReason, /abort|cancel/i)
+      const seat2 = result.run.seats.find(seat => seat.seatId === 'seat-2')
+      assert.notEqual(seat2.status, 'failed')
+    })
   } finally {
     await cleanup()
   }

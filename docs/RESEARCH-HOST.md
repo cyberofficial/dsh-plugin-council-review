@@ -342,9 +342,11 @@ unavailable state when the child session cannot be retained.
    only an effort, or a catalog route outside the session policy, must fail — mirror
    `dsh-tool-subagent/src/model-selection.ts:120-158`.
 9. **Activation count is capped.** Excess starts reject with
-   `ACTIVATION_LIMIT_REACHED` from the shared pool (`dsh-subagent/src/activation.ts:20-35`);
-   limit `concurrency` in settings and treat the error as a failed seat (weight stays in the
-   denominator).
+   `ACTIVATION_LIMIT_REACHED` from the shared pool (`dsh-subagent/src/activation.ts:20-35`); the
+   pool is shared by every child of the calling agent, so concurrent councils can exhaust it even
+   with a low `concurrency`. Treat the rejection as a queueing condition — retry with backoff and
+   only fail the seat after the retry budget (`lib/host/run.js` `CAPACITY_RETRY_POLICY`); the seat
+   weight stays in the denominator only for a genuine failure.
 10. **Cancellation races:** `spec.signal` aborts startup or cancels the published run; `result`
     rejects on failure and `dispose()` can reject on teardown — always `finally { await dispose() }`
     and never reject the tool call because a seat was cancelled; return a report with `cancelled`

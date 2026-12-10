@@ -183,6 +183,13 @@ Full worked arithmetic is in [docs/VOTES.md](docs/VOTES.md).
   malformed/invalid vote and a vote for a stale revision each contribute **0**
   approval weight but the seat's weight stays in the denominator. A seat that
   failed does not make the lock easier to pass.
+- Seats do not fail because the machine is busy. DSH caps live child
+  activations per agent tree (and shares that pool with the chat's other
+  subagents), so a seat whose start is refused with `ACTIVATION_LIMIT_REACHED`
+  waits for a free slot — its wait shows in the timeline as `capacity-wait` —
+  and only becomes a failed seat if the pool is still full after the retry
+  budget. A command that fails inside a seat never fails the seat by itself: the
+  seat keeps investigating and votes normally.
 - A second vote from the same seat for the same revision is a duplicate: it is
   ignored, never counted.
 - Voting is independent per seat: a seat never sees another seat's vote before
@@ -301,7 +308,7 @@ by default).
 | `fallback` | off | Optional ordered model fallback for council children — see [Model fallback](#model-fallback). |
 | `background` | foreground, cap 64 | Background councils: the tool returns immediately and the report arrives as a chat message; see [Background councils](#background-councils). |
 | `maxRounds` | `3` | Bounded round limit, 1..10. |
-| `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. |
+| `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. DSH still caps live children per agent tree, so a seat above that shared cap waits for a slot instead of failing. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
 
 ### Review behavior

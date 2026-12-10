@@ -464,6 +464,15 @@ Child activation MUST go through `ctx.subagents.startActivation({ provider: 'spa
 `activation.childId` as the seat session id. Every activation is disposed in a `finally`.
 A parent model change during the run must NOT change the captured run models.
 
+Shared-pool capacity: DSH caps live child activations per agent tree (default 8) and shares that
+pool with every child of the calling agent — direct subagent calls, teammates and other council
+runs. A start rejected with `ACTIVATION_LIMIT_REACHED` is therefore a queueing condition, not a
+failed seat: `lib/host/run.js` retries it with backoff (`CAPACITY_RETRY_POLICY`: 250ms → 2s,
+10min budget) while the run signal lives, records one `capacity-wait` timeline event per waiting
+step, and only rethrows (as a failed seat / blocked run) when the pool is still full after the
+budget. Cancellation during a wait propagates as run cancellation. Every other start error is
+terminal immediately.
+
 ## 7. Plugin API routes (host → client)
 
 Base: `/api/plugins/dsh-plugin-council-review` — the FULL pathname passed to
@@ -566,7 +575,10 @@ no extra activations.
 - Votes are keyed by `(seatId, revisionId)`. A second vote for the same pair is a duplicate and
   is recorded as ignored, never counted. A vote for a previous revision is stale and ignored.
 - A reviewer whose child activation failed/aborted still occupies its seat weight in
-  `totalWeight`; its vote is `missing` and contributes 0 approval weight.
+  `totalWeight`; its vote is `missing` and contributes 0 approval weight. A seat waiting out a
+  full shared subagent pool is `reviewing`, not failed, and is retried before that rule applies.
+- A `capacity-wait` timeline event is recorded once per step that waited for a free activation
+  slot; `timeline[].seq` still strictly increases.
 - Every vote is fresh and tied to the revision it reviewed (`voteRounds[].revisionId`).
 - `seats[].status`: `idle` | `reviewing` | `voted` | `failed` | `done` | `cancelled`.
 - Seat order and seat identity never change across rounds; a new round adds sessions to each
