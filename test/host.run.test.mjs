@@ -16,12 +16,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
-  AUTO_ROUNDS, CAPACITY_RETRY_POLICY, MAX_ROUNDS, acceptVote, readPlanRounds, resolveRunOptions, runCouncil, SEAT_SESSION_MODE,
+  AUTO_ROUNDS, CAPACITY_RETRY_POLICY, MAX_ROUNDS, SEAT_SESSION_MODE, VOTE_OUTPUT_SCHEMA, acceptVote, buildVote,
+  readPlanRounds, resolveRunOptions, runCouncil,
 } from '../lib/host/run.js'
 import {
-  finalizeInterruptedRuns, newRunId, runFile, writeRun,
+  finalizeInterruptedRuns, newRunId, putLiveRun, readRun, runFile, writeRun,
 } from '../lib/host/run-store.js'
 import { defaultSettings } from '../lib/host/settings-store.js'
+import { buildReport } from '../lib/engine/report.js'
 
 /** A promise a test releases by hand, so a child stays live while it is observed. */
 function gate() {
@@ -70,7 +72,7 @@ function parseLabel(label) {
 }
 
 /** Build a stub Context with scripted activations. */
-function makeCtx({ outputs, sessionRoutes = null, startError = null, startFailure = null, onStart = null } = {}) {
+function makeCtx({ outputs, sessionRoutes = null, startError = null, startFailure = null, onStart = null, rootOf = null } = {}) {
   const calls = []
   const attempts = []
   const created = []
@@ -86,6 +88,7 @@ function makeCtx({ outputs, sessionRoutes = null, startError = null, startFailur
       ],
     },
     subagents: {
+      ...rootOf === null ? {} : { rootOf },
       async startActivation(request) {
         attempts.push(request)
         if (startFailure !== null) {
@@ -1235,7 +1238,11 @@ test('live seat verdicts show while another seat is pending and clear at the nex
         if (parsed.role === 'reviewer' || parsed.role === 'security') {
           if (parsed.round === 1 && parsed.seatId === 'seat-2') {
             return {
-              structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] },
+              structured: {
+                verdict: 'reject',
+                summary: 'round 1 rationale',
+                findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }],
+              },
               defer: seatTwoGate.promise,
             }
           }
@@ -1244,7 +1251,13 @@ test('live seat verdicts show while another seat is pending and clear at the nex
           }
           return parsed.round >= 2
             ? { structured: { verdict: 'approve', findings: [] } }
-            : { structured: { verdict: 'reject', findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }] } }
+            : {
+              structured: {
+                verdict: 'reject',
+                summary: 'round 1 rationale',
+                findings: [{ id: 'F1', severity: 'low', impact: 'x', evidence: 'e' }],
+              },
+            }
         }
         if (parsed.role === 'compiler') return { structured: { brief: `brief r${parsed.round}` } }
         if (parsed.role === 'worker') return { structured: { changeSummary: `round ${parsed.round} change` } }
@@ -1265,6 +1278,8 @@ test('live seat verdicts show while another seat is pending and clear at the nex
     await waitFor(() => seatOf('seat-1')?.status === 'voted' && seatOf('seat-2')?.status === 'reviewing')
     assert.equal(seatOf('seat-1').verdict, 'reject')
     assert.equal(seatOf('seat-1').findingsCount, 1)
+    assert.equal(seatOf('seat-1').summary, 'round 1 rationale')
+    assert.equal(seatOf('seat-1').findings.length, 1)
     assert.equal(typeof seatOf('seat-1').votedAt, 'string')
     assert.equal(seatOf('seat-2').verdict, null, 'a pending seat has no verdict yet')
     assert.equal(seatOf('seat-2').findingsCount, null)
@@ -1275,6 +1290,8 @@ test('live seat verdicts show while another seat is pending and clear at the nex
     assert.equal(seatOf('seat-1').verdict, null, 'the next round clears the previous verdict')
     assert.equal(seatOf('seat-1').findingsCount, null)
     assert.equal(seatOf('seat-1').votedAt, null)
+    assert.equal(seatOf('seat-1').summary, '', 'the next round clears the previous rationale')
+    assert.deepEqual(seatOf('seat-1').findings, [])
 
     // A round-2 verdict is published live on the seats that already voted.
     await waitFor(() => seatOf('seat-2')?.status === 'voted' && seatOf('seat-2')?.verdict === 'approve')
@@ -1290,6 +1307,242 @@ test('live seat verdicts show while another seat is pending and clear at the nex
       assert.equal(seat.findingsCount, 0)
       assert.equal(typeof seat.votedAt, 'string')
     }
+  } finally {
+    await cleanup()
+  }
+})
+
+test('VOTE_OUTPUT_SCHEMA requires the verdict, summary and findings', () => {
+  assert.deepEqual([...VOTE_OUTPUT_SCHEMA.required].sort(), ['findings', 'summary', 'verdict'])
+})
+
+test('buildVote recovers a bare structured vote rationale from the child text', () => {
+  const base = { seatId: 'seat-1', revisionId: 'rev-1', stopReason: 'completed' }
+
+  // Plain final text becomes the summary when the structured payload is bare.
+  const plain = buildVote({ ...base, structured: { verdict: 'reject' }, text: 'The limiter is unbounded, so I reject.' })
+  assert.equal(plain.verdict, 'reject')
+  assert.match(plain.summary, /limiter is unbounded/u)
+  assert.deepEqual(plain.findings, [])
+
+  // A JSON rationale in the text supplies summary AND findings.
+  const json = buildVote({
+    ...base,
+    structured: { verdict: 'reject' },
+    text: '```json\n{"verdict":"reject","summary":"SEAT RATIONALE","findings":[{"id":"F1","impact":"x"}]}\n```',
+  })
+  assert.equal(json.verdict, 'reject')
+  assert.equal(json.summary, 'SEAT RATIONALE')
+  assert.equal(json.findings.length, 1)
+  assert.equal(json.findings[0].id, 'F1')
+
+  // Structured values keep precedence when already present.
+  const structured = buildVote({
+    ...base,
+    structured: { verdict: 'approve', summary: 'structured wins', findings: [{ id: 'S1' }] },
+    text: 'text loses',
+  })
+  assert.equal(structured.summary, 'structured wins')
+  assert.equal(structured.findings[0].id, 'S1')
+
+  // Unusable text is truncated rather than dropped silently.
+  const longText = buildVote({ ...base, structured: { verdict: 'approve' }, text: 'y'.repeat(5000) })
+  assert.equal(longText.summary.length, 4000)
+})
+
+test('a bare structured vote publishes the recovered rationale on the live seat', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const seatTwoGate = gate()
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed === undefined) return { text: '' }
+        if (parsed.role !== 'reviewer' && parsed.role !== 'security') return { text: '' }
+        if (parsed.seatId === 'seat-1') {
+          // Bare structured verdict; the rationale exists only in the final text.
+          return {
+            structured: { verdict: 'reject' },
+            text: '```json\n{"verdict":"reject","summary":"SEAT ONE RATIONALE","findings":[{"id":"F9","severity":"high","impact":"unbounded retries","evidence":"lib/limiter.js:10"}]}\n```',
+          }
+        }
+        if (parsed.seatId === 'seat-2') {
+          return { structured: { verdict: 'reject' }, text: 'seat two rejects for layout reasons', defer: seatTwoGate.promise }
+        }
+        return { structured: { verdict: 'approve', summary: 'seat three ok', findings: [] } }
+      },
+    })
+    let runRef
+    const pending = runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 1, concurrency: 3 } },
+      onStarted: ({ run }) => { runRef = run },
+    })
+    const seatOf = seatId => (Array.isArray(runRef?.seats) ? runRef.seats : []).find(seat => seat.seatId === seatId)
+
+    // seat-1 is already voted and published; seat-2 is still reviewing.
+    await waitFor(() => seatOf('seat-1')?.status === 'voted' && seatOf('seat-2')?.status === 'reviewing')
+    assert.equal(seatOf('seat-1').verdict, 'reject')
+    assert.equal(seatOf('seat-1').summary, 'SEAT ONE RATIONALE')
+    assert.equal(seatOf('seat-1').findings.length, 1)
+    assert.equal(seatOf('seat-1').findings[0].id, 'F9')
+    assert.equal(seatOf('seat-2').summary, '', 'a pending seat carries no summary yet')
+    assert.deepEqual(seatOf('seat-2').findings, [])
+
+    seatTwoGate.release()
+    const result = await pending
+    assert.equal(result.status, 'round-limit')
+    assert.equal(result.run.voteRounds.length, 1)
+
+    // The compact round record keeps the recovered rationale.
+    const roundVotes = result.run.voteRounds[0].votes
+    assert.equal(roundVotes.find(vote => vote.seatId === 'seat-1').summary, 'SEAT ONE RATIONALE')
+    // The report quotes it under the new seat rationale block.
+    assert.match(result.report, /Seat rationale:/)
+    assert.match(result.report, /- round 1 seat-1 \(reject\): SEAT ONE RATIONALE/u)
+    assert.match(result.report, /- round 1 seat-2 \(reject\): seat two rejects for layout reasons/u)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('report section 5 marks a vote without a rationale explicitly', () => {
+  const report = buildReport({
+    run: {
+      runId: 'run-rationale-1',
+      title: 'rationale report',
+      status: 'round-limit',
+      mode: 'proposal',
+      round: 1,
+      maxRounds: 1,
+      revision: { id: 'rev-1', label: 'Initial revision', kind: 'proposal', target: 'proposal', length: 10 },
+      council: {
+        size: 3,
+        totalWeight: 4,
+        threshold: 0.75,
+        seats: [
+          { seatId: 'seat-1', name: 'Correctness', weight: 1, kind: 'regular' },
+          { seatId: 'seat-2', name: 'Tests', weight: 1, kind: 'regular' },
+          { seatId: 'seat-3', name: 'Security', weight: 2, kind: 'security' },
+        ],
+      },
+      voteRounds: [{
+        round: 1,
+        revisionId: 'rev-1',
+        decision: 'revise',
+        tally: { approved: false, approvedWeight: 1, totalWeight: 4, approvedWeightShare: 0.25, seats: [] },
+        votes: [
+          { seatId: 'seat-1', verdict: 'reject', summary: 'LIMITER UNBOUNDED', findings: [{ id: 'F1', impact: 'unbounded' }] },
+          { seatId: 'seat-2', verdict: 'approve', summary: '' },
+          { seatId: 'seat-3', verdict: 'approve', summary: 'z'.repeat(700) },
+        ],
+      }],
+    },
+  })
+  assert.match(report, /Seat rationale:/)
+  assert.match(report, /- round 1 seat-1 \(reject\): LIMITER UNBOUNDED/u)
+  assert.match(report, /- round 1 seat-2 \(approve\): No rationale supplied by the seat\./u)
+  assert.ok(report.includes(`- round 1 seat-3 (approve): ${'z'.repeat(600)}`), 'the summary is truncated at 600 chars')
+  assert.equal(report.includes('z'.repeat(601)), false)
+})
+
+test('an existing run_id is refused before any activation', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const persistedId = newRunId(new Date('2026-01-05T00:00:00.000Z'))
+    await writeRun({ runId: persistedId, status: 'approved', seats: [], timeline: [] }, { home })
+    const liveId = newRunId(new Date('2026-01-06T00:00:00.000Z'))
+    putLiveRun({ runId: liveId })
+
+    for (const runId of [persistedId, liveId]) {
+      const { ctx, calls } = makeCtx({ outputs: approveAllOutputs })
+      await assert.rejects(
+        runCouncil({
+          ctx,
+          agent: fakeAgent(),
+          args: { proposal: 'nested noop', outcome: 'nested noop', run_id: runId },
+          config: { home, settings: defaultSettings() },
+        }),
+        new RegExp(`run id ${runId} already exists; omit run_id to start a new run`),
+      )
+      assert.equal(calls.length, 0, 'the guard runs before any child activation')
+    }
+
+    // The persisted document was not overwritten.
+    const persisted = await readRun(persistedId, { home })
+    assert.equal(persisted.status, 'approved')
+
+    // A fresh run_id is still accepted.
+    const freshId = newRunId(new Date('2026-01-07T00:00:00.000Z'))
+    const { ctx, calls } = makeCtx({ outputs: approveAllOutputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', run_id: freshId },
+      config: { home, settings: defaultSettings() },
+    })
+    assert.equal(result.runId, freshId)
+    assert.ok(calls.length > 0)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a council seat child cannot start its own nested council', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const outerId = newRunId(new Date('2026-01-08T00:00:00.000Z'))
+    await writeRun({
+      runId: outerId,
+      status: 'reviewing',
+      seats: [{ seatId: 'seat-1', sessions: [{ childSessionId: 'seat-child-session-1' }] }],
+      timeline: [],
+    }, { home })
+
+    const seatAgent = {
+      session: { id: 'seat-child-session-1' },
+      options: { provider: 'prov', model: 'm1', reasoningEffort: 'off' },
+    }
+    const descendant = makeCtx({
+      outputs: approveAllOutputs,
+      rootOf: () => ({ session: { id: 'root-session' } }),
+    })
+    await assert.rejects(
+      runCouncil({
+        ctx: descendant.ctx,
+        agent: seatAgent,
+        args: { proposal: 'nested noop', outcome: 'nested noop' },
+        config: { home, settings: defaultSettings() },
+      }),
+      new RegExp(`council run ${outerId} cannot be started from inside its own council seat`),
+    )
+    assert.equal(descendant.calls.length, 0, 'the guard runs before any child activation')
+
+    // The root context is allowed: rootOf returns the calling session itself.
+    const root = makeCtx({
+      outputs: approveAllOutputs,
+      rootOf: () => ({ session: { id: 'seat-child-session-1' } }),
+    })
+    const result = await runCouncil({
+      ctx: root.ctx,
+      agent: seatAgent,
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: defaultSettings() },
+    })
+    assert.equal(result.status, 'approved')
+    assert.ok(root.calls.length > 0)
+
+    // Mock contexts without subagents.rootOf keep working (guard skipped).
+    const legacy = makeCtx({ outputs: approveAllOutputs })
+    const legacyResult = await runCouncil({
+      ctx: legacy.ctx,
+      agent: seatAgent,
+      args: { proposal: 'p', outcome: 'o' },
+      config: { home, settings: defaultSettings() },
+    })
+    assert.equal(legacyResult.status, 'approved')
   } finally {
     await cleanup()
   }

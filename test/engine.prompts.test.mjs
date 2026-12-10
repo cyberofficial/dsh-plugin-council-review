@@ -380,3 +380,12 @@ test('lead prompt switches to the auto rounds policy and keeps maxRounds numeric
   assert.match(prompt, /\[3, 7\]/u)
   assert.ok(!prompt.includes('{{'))
 })
+
+test('reviewer and security prompts require a rationale and concrete findings for a reject', () => {
+  for (const role of ['reviewer', 'security']) {
+    const prompt = DEFAULT_PROMPTS[role]
+    assert.match(prompt, /MUST include a non-empty summary explaining the verdict and a findings array/u)
+    assert.match(prompt, /A reject must cite at least one concrete finding with location, evidence, and impact/u)
+    assert.match(prompt, /A bare verdict is an invalid vote/u)
+  }
+})

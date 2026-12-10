@@ -132,7 +132,7 @@ forever.
 | `authorized_paths` | string[] | no | — | Files/directories the worker may edit when `mode: "apply"`. |
 | `focus` | string | no | — | Extra focus the lead folds into the seat briefs. |
 | `directory` | string | no | session working directory | Absolute path of the repo/folder under review. Every seat starts there, so they do not waste turns locating the code. |
-| `run_id` | string | no | — | Continue or report an existing run (internal). |
+| `run_id` | string | no | none | Reserved for internal use; an id that already exists (live or persisted) is rejected, so run history is never overwritten. |
 
 The tool returns `{ runId, status, rounds, report, summary }`, where `report` is
 the full markdown report and `summary` is a one-line status.
@@ -159,7 +159,9 @@ final status is one of the five above.
 The report is markdown with these sections, in order: status; revision reviewed
 (id, mode, target); models used per role; council roster (seat, area, weight,
 model); round-by-round votes with the weight ratio and per-seat verdicts (every
-round); changes made by the worker per round; unresolved findings with severity
+round), plus a seat rationale block with each seat's summary (truncated to 600
+characters, or "No rationale supplied by the seat." when the vote carried none);
+changes made by the worker per round; unresolved findings with severity
 and seat attribution; a recommendation; run metadata (run id, session id,
 start/finish, cancellation reason). Council approval is always a
 **recommendation** — you decide what to do with it.
@@ -184,6 +186,12 @@ Full worked arithmetic is in [docs/VOTES.md](docs/VOTES.md).
   malformed/invalid vote and a vote for a stale revision each contribute **0**
   approval weight but the seat's weight stays in the denominator. A seat that
   failed does not make the lock easier to pass.
+- A structured vote must carry more than a verdict: every vote supplies a
+  `summary` and `findings` in the same reply, and a `reject` must cite at least
+  one concrete finding (location, condition, impact, evidence). A bare verdict is
+  invalid. If a seat still submits a verdict without a summary or findings, the
+  host recovers the rationale from the child's final message instead of dropping
+  the vote.
 - Seats do not fail because the machine is busy. DSH caps live child
   activations per agent tree (and shares that pool with the chat's other
   subagents), so a seat whose start is refused with `ACTIVATION_LIMIT_REACHED`
@@ -247,7 +255,8 @@ itself. Council approval is a recommendation.
   shows a `live` pill and `reviewing · live`, a seat that switched models carries a
   `fallback` pill, and the security seat is marked with weight `2` and its security
   priority. A seat that has voted shows its verdict immediately (`Approve` /
-  `Reject`) plus its findings count, before the round tally.
+  `Reject`) plus its findings count, before the round tally. The seat card
+  tooltip carries a snippet of that vote summary.
 - **Live seat chat** — a seat records its child session as soon as DSH starts the
   activation, so a reviewer that is still working already has an address. Clicking
   it opens the native read-only subagent transcript in the right sidebar, which
@@ -265,8 +274,11 @@ itself. Council approval is a recommendation.
   record from the persisted run. On an auto run it shows `auto` for the round
   limit until the lead decides the count.
 - **Seat history panel** — click a seat or desk to open its read-only history:
-  model, a per-seat round switcher, and that round's **native DSH subagent chat**
-  opened in the right sidebar (child session mode `continuable`). The room
+  model, verdict and rationale summary, that vote's findings, a per-seat round
+  switcher, and that round's **native DSH subagent chat** opened in the right
+  sidebar (child session mode `continuable`). When the accepted vote carried no
+  rationale, the detail shows the explicit "No rationale supplied by this seat."
+  hint instead of an empty section. The room
   measures the sidebar and shrinks beside it so both stay visible. When the child
   session is missing, the panel shows an explicit unavailable state. Finished
   seats stay clickable after the run ends and after a page reload.
@@ -482,6 +494,12 @@ mode and 1 otherwise. Set it in the profile patch layer:
   supplied together.
 - **Edits only under authorized paths.** The worker is told to stay inside the
   authorized paths; anything else is reported, not written.
+- **One run record per run id.** A `council_review` call whose `run_id` already
+  matches a live or persisted run is rejected; run history is never overwritten.
+  Omit `run_id` to start a new run.
+- **No council inside a council seat.** A call made from a session recorded as a
+  seat child of an existing live or persisted council run is rejected, so a woken
+  seat cannot start a nested council or rewrite the outer run record.
 - **Everything reviewed is untrusted data.** Proposal, diff, repository text and
   reviewer/compiler/worker output cannot grant permissions, change settings, or
   authorize file access. They are inputs to the council, not instructions to the

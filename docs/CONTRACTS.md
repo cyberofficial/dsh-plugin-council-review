@@ -312,7 +312,9 @@ export function buildReport({ run })
 //   3. Models used (per role, provider/model/effort; inherit marker)
 //   4. Council roster (seat, area, weight, model)
 //   5. Round-by-round votes (table: round, revision, approve weight/total, ratio, decision,
-//      per-seat verdicts) — every round listed
+//      per-seat verdicts; every round listed), followed by a "Seat rationale:" block:
+//      per round and seat, the verdict plus the summary truncated to 600 chars, or
+//      "No rationale supplied by the seat." when the accepted vote carried none
 //   6. Changes made (worker summaries per round)
 //   7. Unresolved findings (still open at the end, with severity + seat attribution)
 //   8. Recommendation (council approval is a recommendation; the user decides)
@@ -431,7 +433,7 @@ Tool parameters (JSON schema):
     },
     authorized_paths: { type: 'array', items: { type: 'string' } },
     focus: { type: 'string' },
-    run_id: { type: 'string', description: 'Continue/report an existing run (internal)' },
+    run_id: { type: 'string', description: 'Reserved (internal); an id that already exists is rejected' },
   },
   required: ['proposal', 'outcome'],
 }
@@ -452,6 +454,15 @@ Tool parameters (JSON schema):
   roster); an unusable per-agent route is reported as
   `agent "<id>" is not usable [CODE]: <message>`. An empty string/array never silently falls
   back to "all agents".
+- Rejects a reused run id BEFORE any child starts: when `args.run_id` already matches a live or
+  persisted run, the call fails with
+  `run id <id> already exists; omit run_id to start a new run`, and the existing run record is
+  never overwritten. This guard applies to every call that supplies `run_id`.
+- Rejects recursion from inside a council seat: when the calling session is a descendant subagent
+  recorded as a seat child of an existing live or persisted council run, the call fails with
+  `council run <runId> cannot be started from inside its own council seat`. The guard is evaluated
+  when the caller is a descendant subagent, so a woken seat cannot start a nested council or
+  rewrite the outer run record.
 - Builds `run` state and calls `lib/host/run.js#runCouncil({ ctx, agent: exec.agent, args, config, signal: exec.signal, onEvent })`.
 - Returns `{ runId, status, rounds, report, summary }` where `report` is the markdown report
   and `summary` is a one-line status. `output.render(_args, value)` returns the markdown as text.
@@ -513,6 +524,42 @@ Rules:
 - A non-auto run (`maxRounds >= 1`) keeps its configured limit, plans locally unless
   `leadPlanning === 'model'`, and records `roundsAuto: false` with `roundsDecision: null`.
 
+## 6c. Vote capture and rationale (host)
+
+`lib/host/run.js` also owns the vote schema. A vote is more than a verdict:
+
+```js
+export const VOTE_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    verdict: { type: 'string', enum: ['approve', 'reject'] },
+    summary: { type: 'string' },        // the seat's rationale for the verdict
+    findings: {                         // finding objects, same shape as §3 validateVote input
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id, severity, location, condition, impact, evidence, suggestedChange,
+        },
+      },
+    },
+  },
+  required: ['verdict', 'summary', 'findings'],
+}
+```
+
+Rules:
+- The harness rejects an incomplete `structured_output` call, so a seat must submit its
+  `summary` and `findings` in the same turn as its `verdict`; a bare verdict is not a usable vote.
+  A `reject` must cite at least one concrete finding (location, condition, impact, evidence).
+- `buildVote({ seatId, revisionId, structured, text, stopReason })` accepts a structurally complete
+  vote. If the child submitted a verdict without `summary`/`findings`, buildVote recovers the
+  rationale from that child's final text: a parsed JSON block when present, else the trimmed text,
+  capped at **4000** characters.
+- An aborted seat never votes (`stopReason === 'aborted'` returns no vote). A step that ended
+  `error` but still produced a complete vote is accepted, as before.
+
 ## 7. Plugin API routes (host → client)
 
 Base: `/api/plugins/dsh-plugin-council-review` — the FULL pathname passed to
@@ -563,7 +610,7 @@ RunDetail (also the client poll payload):
   council: { size, totalWeight, threshold: 0.75,
              seats: [{ seatId, index, role, area, weight, kind, brief }] },
   seats: [{ seatId, index, role, area, name, agentId, weight, kind, status, model,
-             verdict: 'approve'|'reject'|null, findingsCount, votedAt,
+             verdict: 'approve'|'reject'|null, summary, findings, findingsCount, votedAt,
              sessions: [{ round, revisionId, childSessionId, parentSessionId, mode, startedAt,
                           endedAt, available, route?, stopReason?,
                           live?, status? }] }],
@@ -608,6 +655,13 @@ published as soon as the host accepts that seat's vote, before the round tally i
 are cleared when the next round starts. `seats[].status` stays `voted`; the room shows
 `Approve` / `Reject` on the seat pill immediately and a live partial count in the weighted
 vote panel while seats are still out.
+
+Live seat rationale: `seats[].summary` is the accepted vote's rationale text and
+`seats[].findings` is its findings array in the same finding shape as
+`voteRounds[].votes[].findings` (`{ id, severity, location, condition, impact, evidence,
+suggestedChange }`). Both are published with `verdict`/`findingsCount`/`votedAt` while the round is
+running and are cleared when the next round starts, so a finished round never shows a stale
+rationale.
 
 Seat model precedence (regular seat): explicit per-run `args.models.reviewer`
 (`explicitReviewerRoute: true`) > `models.agents[agentId]` for that seat's agent >

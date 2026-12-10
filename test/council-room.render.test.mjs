@@ -332,6 +332,11 @@ test('bundle renders the Council Room, the tool row and the settings section wit
     assert.equal(sidebarCalls.length, 1, 'a finished seat must not auto-open its chat')
     assert.match(room.textContent, /Child session child-1b/u, 'the latest attempt of the round must be selected')
     assert.doesNotMatch(room.textContent, /Child session child-1(?![b])/u, 'the superseded first attempt must not be selected')
+    // 2f. A voted seat with no live rationale falls back to the round vote record.
+    const fallbackVote = room.querySelector('.dshCouncilVote')
+    assert.ok(fallbackVote !== null, 'a voted seat must render its Vote block from the round record')
+    assert.match(fallbackVote.textContent, /Approve/u, 'the round verdict must render in the Vote block')
+    assert.equal(fallbackVote.querySelector('.dshCouncilVoteSummary').textContent, 'ok', 'the round vote summary must render in the Vote block')
     const openChatButton = [...room.querySelectorAll('button')].find(element => /Open chat in side panel/u.test(element.textContent || ''))
     assert.ok(openChatButton !== undefined, 'the finished seat keeps its explicit opener')
     openChatButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -404,6 +409,7 @@ test('bundle renders live seat verdicts, a live voting count and the auto round 
   Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true })
   const now = new Date().toISOString()
   const revisionBody = 'Add a retry to the liveness endpoint.'
+  const liveVoteSummary = 'Two findings: the retry can double-send.\nGate it on the attempt id.'
   // An undecided auto run: the lead has not chosen the round count yet, two
   // seats already voted, and the host has not written a round tally.
   const run = {
@@ -437,8 +443,20 @@ test('bundle renders live seat verdicts, a live voting count and the auto round 
       ],
     },
     seats: [
-      { seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted', verdict: 'approve', findingsCount: 2, votedAt: now, model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
-      { seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'voted', verdict: 'reject', findingsCount: 0, votedAt: now, model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
+      {
+        seatId: 'seat-1', index: 1, role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', status: 'voted',
+        verdict: 'reject', findingsCount: 2, votedAt: now, summary: liveVoteSummary,
+        findings: [
+          { id: 'f-1', seatId: 'seat-1', severity: 'high', location: 'src/liveness.js:42', condition: 'retry after a timeout', impact: 'duplicate probe', evidence: 'send() is called twice' },
+          { id: 'f-2', seatId: 'seat-1', severity: 'medium', location: 'src/liveness.js:88', condition: 'two concurrent retries', impact: 'stale counter', evidence: 'counter never reset' },
+        ],
+        model: { display: 'acme/model-flash', inherited: true }, sessions: [],
+      },
+      {
+        seatId: 'seat-2', index: 2, role: 'tests', area: 'tests', weight: 1, kind: 'regular', status: 'voted',
+        verdict: 'approve', findingsCount: 0, votedAt: now, summary: '', findings: [],
+        model: { display: 'acme/model-flash', inherited: true }, sessions: [],
+      },
       { seatId: 'seat-3', index: 3, role: 'security', area: 'security', weight: 2, kind: 'security', status: 'reviewing', model: { display: 'acme/model-flash', inherited: true }, sessions: [] },
     ],
     voteRounds: [],
@@ -486,21 +504,41 @@ test('bundle renders live seat verdicts, a live voting count and the auto round 
     // 2. Each live verdict replaces the neutral "voted" pill and its border.
     const seatCards = [...room.querySelectorAll('.dshCouncilSeat')]
     assert.equal(seatCards.length, 3, 'one seat card per council seat')
-    const approveSeat = seatCards[0]
+    const rejectSeat = seatCards[0]
+    assert.match(rejectSeat.textContent, /Reject/u, 'a rejecting seat must show its verdict earlier than the tally')
+    assert.doesNotMatch(rejectSeat.textContent, /voted/u, 'a decided seat must not keep the neutral voted pill')
+    assert.ok(rejectSeat.className.includes('dshCouncilSeatRejected'), 'a rejecting seat must carry the rejected border class')
+    assert.match(rejectSeat.textContent, /2 findings/u, 'the seat meta must append its findings count')
+    assert.match(rejectSeat.getAttribute('title') || '', /Reject/u, 'the reject title must carry the verdict')
+    assert.match(rejectSeat.getAttribute('title') || '', /Gate it on the attempt id/u, 'the seat title must append the summary snippet')
+    const approveSeat = seatCards[1]
     assert.match(approveSeat.textContent, /Approve/u, 'an approving seat must show its verdict earlier than the tally')
     assert.doesNotMatch(approveSeat.textContent, /voted/u, 'a decided seat must not keep the neutral voted pill')
     assert.ok(approveSeat.className.includes('dshCouncilSeatVoted'), 'an approving seat keeps the success border class')
-    assert.match(approveSeat.textContent, /2 findings/u, 'the seat meta must append its findings count')
-    assert.match(approveSeat.getAttribute('title') || '', /Approve/u, 'the seat title must carry the verdict')
-    const rejectSeat = seatCards[1]
-    assert.match(rejectSeat.textContent, /Reject/u, 'a rejecting seat must show its verdict')
-    assert.ok(rejectSeat.className.includes('dshCouncilSeatRejected'), 'a rejecting seat must carry the rejected border class')
-    assert.match(rejectSeat.getAttribute('title') || '', /Reject/u, 'the reject title must carry the verdict')
     // 3. Before the host tally exists the room counts live seats, never "Approved".
     assert.match(roomText, /Voting/u)
     assert.match(roomText, /1\/4/u, 'the live figure sums approved weight against the council total weight')
     assert.match(roomText, /2 of 3 seats voted - threshold 75%/u)
     assert.doesNotMatch(roomText, /Approved/u, 'the room must not claim approval before the host tally exists')
+    // 4. Opening a decided seat shows its rationale in the detail panel.
+    rejectSeat.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const voteBlock = room.querySelector('.dshCouncilVote')
+    assert.ok(voteBlock !== null, 'the seat detail panel must render a Vote block')
+    assert.match(voteBlock.textContent, /Reject/u, 'the Vote block must repeat the verdict')
+    const voteSummary = voteBlock.querySelector('.dshCouncilVoteSummary')
+    assert.ok(voteSummary !== null, 'the vote summary must render as a paragraph')
+    assert.equal(voteSummary.textContent, liveVoteSummary, 'the summary must render verbatim, line breaks included')
+    assert.match(voteBlock.textContent, /high/u, 'the finding severity must render')
+    assert.match(voteBlock.textContent, /src\/liveness\.js:42/u, 'the finding location must render')
+    assert.match(voteBlock.textContent, /send\(\) is called twice/u, 'the finding evidence must render')
+    // 5. A voted seat with no rationale is called out, never fabricated.
+    approveSeat.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    const emptyVote = room.querySelector('.dshCouncilVote')
+    assert.ok(emptyVote !== null, 'a voted seat with no rationale still renders its Vote block')
+    assert.match(emptyVote.textContent, /Approve/u, 'the empty seat keeps its verdict pill')
+    assert.match(emptyVote.textContent, /No rationale supplied by this seat\./u, 'the missing rationale must be called out')
     assert.deepEqual(errors.map(error => String(error instanceof Error ? error.message : error)), [], 'no render/console error is allowed')
     header.root.unmount()
   } finally {
