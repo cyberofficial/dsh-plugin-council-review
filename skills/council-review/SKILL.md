@@ -28,6 +28,7 @@ user wants you to simply execute.
   "diff": "--- a/... optional unified diff when reviewing a code change",
   "mode": "auto",
   "council_size": 3,
+  "rounds": 0,
   "agents": ["correctness", "compatibility"],
   "focus": "optional extra focus for every seat",
   "directory": "/abs/path/to/the/repo-or-folder-under-review",
@@ -43,6 +44,19 @@ user wants you to simply execute.
   ceiling 7, minimum 3). Leave it out to let the plugin choose. Normally one
   security seat carries double weight; a deployment can disable it, and then every
   seat weighs 1 while the seat count stays odd.
+- `rounds` is optional: `0` to `10`, defaulting to the configured `maxRounds`
+  (shipped default `1` = a single review pass). `1` ends after one review: a
+  reject produces `round-limit` with the report and no revision round. `2-10`
+  runs the review, compiler, worker revision and re-review loop. `0` means auto:
+  the lead planning model chooses 1-10 for this run (one extra lead model turn;
+  it normally chooses 1 for a review-only council and more only when revision
+  rounds are useful, such as apply mode with authorized paths). If the lead reply
+  has no usable count, the fallback is 3 for code mode and 1 otherwise. Omit
+  `rounds` for the default single review; pass `2` or more (or `0`) when the user
+  wants findings fixed and re-reviewed.
+- The lead receives the same task material as the seats (outcome, acceptance
+  criteria, focus, revision text, supplied diff, proposal, working directory,
+  authorized paths and edit policy), so keep those fields complete and concrete.
 - `agents`: optional ordered list of seat-agent ids to seat on this council. Omit it
   to seat every enabled agent; an unknown or disabled id fails the call before any
   child starts. The roster is configured in **Settings → Council Review → Agents**:
@@ -76,26 +90,32 @@ user wants you to simply execute.
 
 ## What happens
 
-1. The lead fixes the goal, scope, dependencies and exact revision, and chooses an
+1. The lead plan fixes the goal, scope, dependencies and exact revision from the
+   run's task material (outcome, acceptance criteria, focus, revision text, diff,
+   proposal, working directory, authorized paths and edit policy), and chooses an
    odd council inside the configured range (one mandatory security seat, weight 2;
-   every other seat weight 1).
+   every other seat weight 1). When `rounds` is `0` (auto) or `leadPlanning` is
+   `model`, a model lead child receives that material and also chooses the round
+   count; otherwise planning is deterministic and local.
 2. Each seat reviews the same revision independently and returns structured
-   findings plus one verdict. If the deployment enables the security seat, that
-   seat carries double weight; if it is disabled, every seat weighs 1 and the odd
-   seat count keeps the lock from tying 50/50.
+   findings plus one verdict and a rationale. If the deployment enables the
+   security seat, that seat carries double weight; if it is disabled, every seat
+   weighs 1 and the odd seat count keeps the lock from tying 50/50.
 3. Votes are tallied by the plugin: approval requires
    `approvedWeight * 4 > totalWeight * 3` over the full assigned weight. Exactly
    75% is not approval, and a failed or missing vote never lowers the denominator.
 4. On shortfall the compiler merges findings (keeping evidence, attribution,
    minority views and unresolved security concerns), the worker revises, and the
    new revision goes back to the same council for fresh votes.
-5. It stops on approval, cancellation, the round limit (default 3), or no progress.
+5. It stops on approval, cancellation, the round limit (the lead-chosen count in
+   auto mode, otherwise the configured limit; shipped default 1), or no progress.
 
 The tool returns `{ runId, status, rounds, report, summary }`. `report` is the
-markdown report with revision, models, roster, round-by-round vote totals, changes,
-unresolved findings and final status. Relay the important sections to the user and
-mention that the **Council Room** (tool row or session header) shows the live
-seats, votes, timeline, the report, and a Cancel action.
+markdown report with revision, models, roster, round-by-round vote totals, each
+seat's rationale, changes, unresolved findings and final status. Relay the
+important sections to the user and mention that the **Council Room** (tool row or
+session header) shows the live seats, their verdicts and rationale as votes
+arrive, the timeline, the report, and a Cancel action.
 
 ## Rules
 

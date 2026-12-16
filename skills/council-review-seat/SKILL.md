@@ -91,9 +91,16 @@ else:
 ```
 
 - The tool call is the reply. Do not answer in prose instead of it.
+- The `structured_output` arguments MUST carry all three required fields:
+  `verdict`, `summary` and `findings`. A bare verdict without a rationale is
+  invalid and is rejected by the tool schema.
+- `summary` must be a non-empty paragraph stating the decision and why. It is
+  shown per seat in the Council Room and in the report, so it must stand on its own.
+- A `reject` must cite at least one concrete finding with `location`, `evidence`
+  and `impact` (plus `condition`, `suggestedChange`, `severity`). `findings` may
+  be an empty array only for a clean approval.
 - If `structured_output` is genuinely unavailable, reply with only that JSON
   object as your final message, with no surrounding prose.
-- `findings` may be an empty array for a clean approval.
 - Never mention another seat's vote or position, and never claim the council
   approved or rejected anything: you only cast your own vote.
 

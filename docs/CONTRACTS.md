@@ -310,6 +310,15 @@ Required template content (verbatim requirements):
   authoritative for the task, so the lead must not search for the run record, session files
   or plugin source to learn the task (read-only repository inspection is allowed).
 
+Structured reply shapes (strict JSON Schemas, `additionalProperties: false`; the role
+protocol skills and the inline prompt JSON blocks must name exactly these fields):
+- seat (VOTE_OUTPUT_SCHEMA, §6c): `verdict`, `summary`, `findings` — all required; a
+  reject must cite at least one concrete finding.
+- compiler (COMPILER_OUTPUT_SCHEMA): `brief` (required), `summary`, `disagreements`,
+  `unresolvedSecurity`; merged findings with stable ids live inside the `brief` text.
+- worker (WORKER_OUTPUT_SCHEMA): `summary`, `changeSummary`, `patch`, `filesChanged`;
+  per-finding notes go in `changeSummary`, there is no `changes` array or `appliedPaths`.
+
 ## 5. `lib/engine/report.js` (pure, no ctx)
 
 ```js

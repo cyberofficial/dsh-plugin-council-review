@@ -31,22 +31,24 @@ revision text/diff, and the working directory.
 
 ## Reply format (required)
 
-Finish by calling the **`structured_output` tool** with:
+Finish by calling the **`structured_output` tool** with exactly these fields:
 
 ```json
 {
-  "changeSummary": "what changed overall, one short paragraph",
-  "changes": [
-    { "findingId": "F1", "note": "what changed for F1" }
-  ],
+  "changeSummary": "what changed overall, one short paragraph, plus one line per finding id from the brief",
   "patch": "unified diff (empty string in apply mode when there is no patch to return)",
-  "appliedPaths": ["only the paths you actually changed in apply mode"],
-  "filesChanged": ["paths covered by the patch"]
+  "filesChanged": ["paths covered by the patch or changed in apply mode"],
+  "summary": "optional one-line summary"
 }
 ```
 
-- One `changes` entry per finding id from the brief, including findings you could
-  not address (explain why in the note).
+- Put one line per finding id from the brief in `changeSummary`, including findings
+  you could not address (explain why there). There is no separate `changes` array
+  in the reply schema.
+- The reply schema accepts only `changeSummary`, `patch`, `filesChanged` and
+  `summary`. Do not send `appliedPaths` or any other fields.
+- `changeSummary` is shown in the Council Room and report and, when no patch is
+  returned, becomes the next revision text, so keep it accurate.
 - The tool call is the reply; do not answer in prose instead of it.
 - If `structured_output` is unavailable, reply with only this JSON object as your
   final message.

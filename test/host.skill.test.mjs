@@ -81,7 +81,7 @@ async function waitForRun(home, statuses, timeoutMs = 15000) {
 test('role protocol skills define the required reply format', async () => {
   for (const [dir, marker] of [
     ['council-review-seat', /"verdict"/u],
-    ['council-review-compiler', /"findings"/u],
+    ['council-review-compiler', /"brief"/u],
     ['council-review-worker', /"changeSummary"/u],
   ]) {
     const text = await readFile(join(root, 'skills', dir, 'SKILL.md'), 'utf8')
@@ -93,6 +93,26 @@ test('role protocol skills define the required reply format', async () => {
   }
 })
 
+test('role protocol skills match the strict structured-output schemas', async () => {
+  const read = dir => readFile(join(root, 'skills', dir, 'SKILL.md'), 'utf8')
+  const seat = await read('council-review-seat')
+  assert.match(seat, /MUST carry all three required fields/u)
+  assert.match(seat, /A `reject` must cite at least one concrete finding/u)
+
+  const compiler = await read('council-review-compiler')
+  assert.match(compiler, /"brief":/u)
+  assert.match(compiler, /"disagreements":/u)
+  assert.match(compiler, /"unresolvedSecurity":/u)
+  assert.doesNotMatch(compiler, /"findings":/u, 'compiler schema has no findings array; merged findings live in brief')
+
+  const worker = await read('council-review-worker')
+  assert.match(worker, /"changeSummary":/u)
+  assert.match(worker, /"patch":/u)
+  assert.match(worker, /"filesChanged":/u)
+  assert.doesNotMatch(worker, /"appliedPaths":/u, 'worker schema does not accept appliedPaths')
+  assert.doesNotMatch(worker, /"changes":/u, 'worker schema does not accept a changes array')
+})
+
 test('bundled SKILL.md parses and documents the council_review call', async () => {
   const text = await readFile(SKILL_FILE, 'utf8')
   const skill = parseSkill(text, SKILL_FILE)
@@ -102,6 +122,9 @@ test('bundled SKILL.md parses and documents the council_review call', async () =
   assert.ok(typeof skill.whenToUse === 'string' && skill.whenToUse.length > 40)
   assert.match(skill.content, /council_review/u)
   assert.match(skill.content, /75%/u)
+  assert.match(skill.content, /`rounds` is optional/u)
+  assert.match(skill.content, /round limit \(the lead-chosen count in/u)
+  assert.doesNotMatch(skill.content, /round limit \(default 3\)/u, 'stale default round limit')
   assert.equal(skill.invocation.modelInvocable, true)
   assert.equal(skill.invocation.userInvocable, true)
   assert.throws(() => parseSkill('# no frontmatter', SKILL_FILE), /frontmatter/u)

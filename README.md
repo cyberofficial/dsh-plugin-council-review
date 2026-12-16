@@ -86,7 +86,10 @@ Four skills ship with the plugin:
 The seat, compiler and worker task messages start with a **reply-protocol
 instruction**: they must load their role skill (`council-review-seat`, etc.) before
 working, because it defines the required final reply (`structured_output` call with
-the exact JSON fields). If a child cannot load the skill, the same format is
+the exact JSON fields). The reply schemas are strict: seat replies use `verdict`,
+`summary` and `findings`; compiler replies use `brief`, `summary`, `disagreements`
+and `unresolvedSecurity`; worker replies use `changeSummary`, `patch`,
+`filesChanged` and `summary`. If a child cannot load the skill, the same format is
 repeated inline as a fallback. Role skills are model-only, so they do not clutter
 the user-facing skill list.
 

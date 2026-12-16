@@ -106,6 +106,9 @@ test('compiler prompt requires dedupe, attribution, minority, disagreements, unr
   assert.match(prompt, /flag disagreements/i)
   assert.match(prompt, /unresolved security/i)
   assert.match(prompt, /Do NOT add new findings that no seat raised/i)
+  // The inline JSON block must name the fields the strict output schema accepts.
+  assert.match(prompt, /"brief":/u)
+  assert.doesNotMatch(prompt, /"findings":/u)
 })
 
 test('worker prompt requires revise, patch default, authorized paths, per-finding notes', () => {
@@ -114,6 +117,12 @@ test('worker prompt requires revise, patch default, authorized paths, per-findin
   assert.match(prompt, /unified diff patch by default/i)
   assert.match(prompt, /ONLY inside the authorized paths/i)
   assert.match(prompt, /one line per finding/i)
+  // The inline JSON block must name the fields the strict output schema accepts.
+  assert.match(prompt, /"changeSummary":/u)
+  assert.match(prompt, /"patch":/u)
+  assert.match(prompt, /"filesChanged":/u)
+  assert.doesNotMatch(prompt, /"appliedPaths":/u)
+  assert.doesNotMatch(prompt, /"changes":/u)
 })
 
 test('lead prompt requires goal, scope, dependencies, exact revision, odd sizing, no votes', () => {

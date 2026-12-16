@@ -33,28 +33,25 @@ message and use it for verification.
 
 ## Reply format (required)
 
-Finish by calling the **`structured_output` tool** with:
+Finish by calling the **`structured_output` tool** with exactly these fields:
 
 ```json
 {
-  "findings": [
-    {
-      "id": "F1",
-      "severity": "low|medium|high|critical",
-      "summary": "one-line defect statement",
-      "evidence": "merged concrete evidence, naming the seats",
-      "seats": ["seat-1", "seat-3"],
-      "disagreement": false,
-      "security": false,
-      "status": "open"
-    }
-  ],
+  "brief": "compiled brief: one section per merged finding with id (F1, F2, ...), severity, seats, summary, evidence, suggested change and status; then disagreements and unresolved security",
+  "summary": "optional one-line overview",
   "disagreements": ["seat-1 says X; seat-2 says Y"],
   "unresolvedSecurity": ["SEC-1: ..."]
 }
 ```
 
 - The tool call is the reply; do not answer in prose instead of it.
+- `brief` is required and is the compiled brief the worker revises from. Every
+  merged finding must appear in it with a stable sequential id (`F1`, `F2`, …),
+  its severity, the seat ids that raised it (`seats: ["seat-1", "seat-3"]`), the
+  merged evidence naming the seats, the suggested change and its status.
+- The reply schema accepts only `brief`, `summary`, `disagreements` and
+  `unresolvedSecurity`. Do not send a separate `findings` array; the merged
+  findings live in the `brief` text.
+- `disagreements` and `unresolvedSecurity` are string arrays (use `[]` when none).
 - If `structured_output` is unavailable, reply with only this JSON object as your
   final message.
-- Keep ids stable and sequential (`F1`, `F2`, …).
