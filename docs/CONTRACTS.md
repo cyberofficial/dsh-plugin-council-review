@@ -308,7 +308,9 @@ Required template content (verbatim requirements):
   original proposal) and the rounds policy; establish goal, scope, dependencies, exact
   revision; choose an odd reviewer count in [min,max]; never cast votes; the prompt is
   authoritative for the task, so the lead must not search for the run record, session files
-  or plugin source to learn the task (read-only repository inspection is allowed).
+  or plugin source to learn the task (read-only repository inspection is allowed); finish by
+  calling `structured_output` with the LEAD_OUTPUT_SCHEMA fields (a plain-text JSON block is
+  only the fallback when the tool is unavailable).
 
 Structured reply shapes (strict JSON Schemas, `additionalProperties: false`; the role
 protocol skills and the inline prompt JSON blocks must name exactly these fields):
@@ -514,9 +516,14 @@ export const LEAD_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    revisionId: { type: 'string' },
     council_size: { type: 'integer' },   // odd reviewer count inside the configured range
     focus: { type: 'string' },
+    areas: { type: 'array', items: { type: 'string' } },
     goal: { type: 'string' },
+    scope: { type: 'string' },
+    dependencies: { type: 'array', items: { type: 'string' } },
+    outOfScope: { type: 'array', items: { type: 'string' } },
     rounds: { type: 'integer' },         // chosen round count for an auto run
     roundsReason: { type: 'string' },    // one-line reason for the chosen count
   },
@@ -525,6 +532,12 @@ export const LEAD_OUTPUT_SCHEMA = {
 ```
 
 Rules:
+- The lead must submit the plan by calling `structured_output` with the schema fields
+  above; its prompt's JSON example uses exactly those keys (not `size`/`plain text`).
+  The host still accepts a plain-text JSON reply as a fallback for older prompts/overrides.
+- `plan.details` renders the structured plan as pretty JSON when `structured_output` was
+  used (complete goal, scope, dependencies, outOfScope, ...); a plain-text reply is shown
+  as-is.
 - `maxRounds: 0` requested on the run (from settings `maxRounds` or the tool `rounds` argument)
   means **auto**. An auto run ALWAYS starts the model lead planning child, even when
   `settings.leadPlanning === 'local'`, because the lead selects the round count for that run.

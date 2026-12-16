@@ -136,6 +136,17 @@ test('lead prompt requires goal, scope, dependencies, exact revision, odd sizing
   assert.match(prompt, /recommendation/i)
   assert.match(prompt, /\{\{minSeats\}\}/)
   assert.match(prompt, /\{\{maxSeats\}\}/)
+  // The lead must submit the plan through structured_output with the same keys
+  // its JSON schema accepts (not a plain-text JSON block with stale field names).
+  assert.match(prompt, /structured_output tool/u)
+  assert.match(prompt, /plain-text answer does not count/u)
+  for (const key of [
+    'revisionId', 'council_size', 'focus', 'areas', 'rounds', 'roundsReason',
+    'goal', 'scope', 'dependencies', 'outOfScope',
+  ]) {
+    assert.ok(prompt.includes(`"${key}":`), `lead prompt JSON example must include "${key}"`)
+  }
+  assert.doesNotMatch(prompt, /"size":/u, 'lead prompt must use the schema key council_size, not size')
 })
 
 test('renderTemplate replaces every placeholder and throws on unknowns', () => {

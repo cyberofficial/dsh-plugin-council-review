@@ -16,8 +16,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
-  AUTO_ROUNDS, CAPACITY_RETRY_POLICY, MAX_ROUNDS, SEAT_SESSION_MODE, VOTE_OUTPUT_SCHEMA, acceptVote, buildVote,
-  readPlanRounds, resolveRunOptions, runCouncil,
+  AUTO_ROUNDS, CAPACITY_RETRY_POLICY, LEAD_OUTPUT_SCHEMA, MAX_ROUNDS, SEAT_SESSION_MODE, VOTE_OUTPUT_SCHEMA,
+  acceptVote, buildVote, readPlanRounds, resolveRunOptions, runCouncil,
 } from '../lib/host/run.js'
 import {
   finalizeInterruptedRuns, newRunId, putLiveRun, readRun, runFile, writeRun,
@@ -1063,6 +1063,58 @@ test('readPlanRounds prefers payload rounds, clamps, and falls back by mode', ()
   assert.throws(() => resolveRunOptions({
     args: { proposal: 'p', outcome: 'o', rounds: 11 }, settings,
   }), /rounds must be an integer between 0 and 10 \(0 = auto\)/)
+})
+
+test('lead output schema accepts the full plan and structured plan details reach the room', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    // Every field in the lead prompt's JSON block must be a schema property, or a
+    // structured_output call following the prompt would be rejected.
+    for (const key of [
+      'revisionId', 'council_size', 'focus', 'areas', 'rounds', 'roundsReason',
+      'goal', 'scope', 'dependencies', 'outOfScope',
+    ]) {
+      assert.ok(Object.hasOwn(LEAD_OUTPUT_SCHEMA.properties, key), `LEAD_OUTPUT_SCHEMA must allow "${key}"`)
+    }
+    const { ctx } = makeCtx({
+      outputs(call) {
+        const parsed = parseLabel(call.label)
+        if (parsed?.role === 'lead') {
+          return {
+            structured: {
+              revisionId: 'rev-1',
+              council_size: 3,
+              focus: 'correctness',
+              areas: ['correctness', 'tests', 'security'],
+              rounds: 1,
+              roundsReason: 'review-only',
+              goal: 'ship it',
+              scope: 'check rev-1 only',
+              dependencies: [],
+              outOfScope: ['no repo edits'],
+            },
+          }
+        }
+        return rejectEveryRound(call)
+      },
+    })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: { proposal: 'p', outcome: 'o', council_size: 3, rounds: 0 },
+      config: { home, settings: { ...defaultSettings(), maxRounds: 0 } },
+    })
+    assert.equal(result.run.plan.goal, 'ship it')
+    assert.equal(result.run.plan.councilSize, 3)
+    assert.match(result.run.plan.details, /"scope": "check rev-1 only"/)
+    assert.match(result.run.plan.details, /"outOfScope": \[/)
+    assert.doesNotMatch(result.run.plan.details, /Goal: o/)
+    assert.match(result.run.plan.details, /Rounds: 1 \(auto - lead decided\)/)
+    assert.equal(result.run.roundsDecision.source, 'lead')
+    assert.equal(result.run.roundsDecision.rounds, 1)
+  } finally {
+    await cleanup()
+  }
 })
 
 test('auto rounds: leadPlanning local still runs the lead child; rounds 1 is a single review', async () => {

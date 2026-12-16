@@ -108,7 +108,9 @@ the user-facing skill list.
 The **lead plan** at the bench renders in full (goal, scope, council size and
 weight, rounds — or the lead child's complete reply when model planning is
 enabled), with a “Show full lead plan (N lines)” toggle when it is long. Nothing
-is ellipsized.
+is ellipsized. The model lead submits that plan through `structured_output` with
+the same fields as its prompt example, so the bench shows the complete structured
+plan.
 
 The revision block in the room always renders the **complete** text (nothing is
 sliced): a long revision starts clamped with a “Show full revision (N lines, N
