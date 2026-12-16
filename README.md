@@ -385,11 +385,19 @@ Available placeholders per role:
 
 | Role | Placeholders |
 | --- | --- |
-| `lead` | `runId`, `mode`, `revisionId`, `minSeats`, `maxSeats`, `defaultSeats`, `maxRounds`, `reviewAreas` |
+| `lead` | `runId`, `mode`, `revisionId`, `minSeats`, `maxSeats`, `defaultSeats`, `maxRounds`, `reviewAreas`, `roundsPolicy`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `workingDirectory`, `editPolicy`, `revision`, `proposal`, `diff` |
 | `reviewer` | `seatId`, `agentName`, `role`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
 | `security` | `seatId`, `agentName`, `role`, `weight`, `revisionId`, `round`, `mode`, `area`, `brief`, `runId`, `outcome`, `acceptanceCriteria`, `focus`, `authorizedPaths`, `proposal`, `diff` |
 | `compiler` | `runId`, `mode`, `round`, `revisionId`, `seats`, `votes` |
 | `worker` | `runId`, `mode`, `round`, `revisionId`, `brief`, `outcome`, `acceptanceCriteria`, `authorizedPaths`, `codeReviewDefault`, `proposal`, `diff` |
+
+The `lead` prompt carries the full task material (outcome, acceptance criteria,
+focus, revision body, supplied diff, original proposal, working directory,
+authorized paths and the edit policy), so a model lead plans from the prompt
+itself instead of hunting for the run record or session files. The edit policy
+tells the lead whether the worker may edit files (apply mode with authorized
+paths), only return a patch (patch mode), or revise text (proposal/QA), which
+informs the round count in auto mode.
 
 ### Background councils
 

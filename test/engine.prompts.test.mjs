@@ -163,6 +163,56 @@ test('buildLeadPlanPrompt embeds run facts, odd sizing, and review areas', () =>
   assert.ok(!prompt.includes('{{'))
 })
 
+test('buildLeadPlanPrompt carries the task material, edit policy and current revision', () => {
+  const run = {
+    ...RUN,
+    mode: 'code',
+    codeMode: 'patch',
+    directory: 'D:\\repo',
+    proposal: 'PROPOSAL_TEXT',
+    diff: 'DIFF_TEXT',
+    outcome: 'OUTCOME_TEXT',
+    acceptanceCriteria: ['CRITERION_ONE'],
+    focus: 'FOCUS_TEXT',
+    authorizedPaths: ['lib/x.js'],
+    revision: { id: 'rev-1', body: 'REVISION_BODY_TEXT' },
+    maxRounds: 0,
+    roundsAuto: true,
+  }
+  const prompt = buildLeadPlanPrompt({ run })
+  for (const needle of [
+    'OUTCOME_TEXT', 'CRITERION_ONE', 'FOCUS_TEXT', 'D:\\repo', 'lib/x.js',
+    'REVISION_BODY_TEXT', 'DIFF_TEXT', 'PROPOSAL_TEXT',
+    'patch mode (read-only)', 'choose 1 for a review-only council',
+  ]) {
+    assert.ok(prompt.includes(needle), `lead prompt must include ${needle}`)
+  }
+  assert.match(prompt, /do NOT search for the run record/i)
+  assert.ok(!prompt.includes('{{'))
+})
+
+test('lead edit policy reflects apply mode, authorized paths and proposal mode', () => {
+  const apply = buildLeadPlanPrompt({
+    run: { ...RUN, mode: 'code', codeMode: 'apply', authorizedPaths: ['src/**', 'test/**'], maxRounds: 2 },
+  })
+  assert.match(apply, /apply mode: the worker may edit files ONLY inside the authorized paths \(src\/\*\*, test\/\*\*\)/)
+  const applyNoPaths = buildLeadPlanPrompt({
+    run: { ...RUN, mode: 'code', codeMode: 'apply', authorizedPaths: [], maxRounds: 2 },
+  })
+  assert.match(applyNoPaths, /apply mode with no authorized paths/)
+  const proposal = buildLeadPlanPrompt({ run: { ...RUN, mode: 'proposal', proposal: 'P', outcome: 'O', maxRounds: 1 } })
+  assert.match(proposal, /proposal mode: the worker revises the submitted text/)
+})
+
+test('PROMPT_PLACEHOLDERS.lead lists every task-material placeholder the lead receives', () => {
+  for (const name of [
+    'outcome', 'acceptanceCriteria', 'focus', 'authorizedPaths', 'workingDirectory',
+    'editPolicy', 'revision', 'proposal', 'diff', 'roundsPolicy',
+  ]) {
+    assert.ok(PROMPT_PLACEHOLDERS.lead.includes(name), `PROMPT_PLACEHOLDERS.lead must include ${name}`)
+  }
+})
+
 test('round 2+ reviewers and the worker see the CURRENT revised body, and children may gather read-only evidence', () => {
   const seat = { seatId: 'seat-1', role: 'correctness', area: 'correctness', weight: 1, kind: 'regular', brief: 'b' }
   const run = { runId: 'run-x', mode: 'proposal', proposal: 'ORIGINAL PROPOSAL TEXT', outcome: 'o', round: 2 }

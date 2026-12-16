@@ -271,6 +271,10 @@ export const DEFAULT_PROMPTS = {
 export const PROMPT_PLACEHOLDERS = { lead: [...], reviewer: [...], security: [...], compiler: [...], worker: [...] }
 // reviewer AND security placeholders include `agentName` (the seat's display name: the
 // custom agent name, the default agent id, or the area for a legacy area seat).
+// lead placeholders include the task material: outcome, acceptanceCriteria, focus,
+// authorizedPaths, workingDirectory, editPolicy, revision, proposal, diff, plus the
+// planning facts (runId, mode, revisionId, minSeats, maxSeats, defaultSeats, maxRounds,
+// reviewAreas, roundsPolicy).
 
 export function renderTemplate(template, values)   // replaces {{name}}; throws on unknown placeholder
 // Validates the TEMPLATE only. Substituted values may contain braces (a diff, a JSON
@@ -299,8 +303,12 @@ Required template content (verbatim requirements):
   findings that no seat raised.
 - Worker prompt: revise the draft; for code return a unified diff patch by default; apply
   edits only inside authorized paths; explain what changed for each finding id.
-- Lead prompt: establish goal, scope, dependencies, exact revision; choose an odd reviewer
-  count in [min,max]; never cast votes.
+- Lead prompt: receive the complete task material (outcome, acceptance criteria, focus,
+  working directory, authorized paths, edit policy, current revision body, supplied diff,
+  original proposal) and the rounds policy; establish goal, scope, dependencies, exact
+  revision; choose an odd reviewer count in [min,max]; never cast votes; the prompt is
+  authoritative for the task, so the lead must not search for the run record, session files
+  or plugin source to learn the task (read-only repository inspection is allowed).
 
 ## 5. `lib/engine/report.js` (pure, no ctx)
 
@@ -521,6 +529,10 @@ Rules:
   the decided round count and the reason.
 - For an auto run the report's Rounds metadata line renders
   `"<round> / <maxRounds> (auto: lead chose <maxRounds>)"`.
+- The lead planning prompt carries the full task material (outcome, acceptance criteria, focus,
+  working directory, authorized paths, the fresh revision body, supplied diff, original proposal)
+  and an `editPolicy` line (apply mode with authorized paths, read-only patch mode, or text
+  revision), so the model lead can plan and choose the round count without filesystem discovery.
 - A non-auto run (`maxRounds >= 1`) keeps its configured limit, plans locally unless
   `leadPlanning === 'model'`, and records `roundsAuto: false` with `roundsDecision: null`.
 
