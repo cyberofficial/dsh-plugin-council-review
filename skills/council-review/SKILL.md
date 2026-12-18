@@ -73,12 +73,6 @@ user wants you to simply execute.
   a child may be retried on a different model/provider or after a time limit. Do
   not claim a single model produced the whole run, and relay the report's
   “Model fallbacks” section instead of describing retries as your own doing.
-- `background`: set `true` when the user wants the council to run while they keep
-  chatting — the tool returns immediately with the run id and the report is
-  delivered back to this chat as a message when the run ends. Multiple councils
-  can run at once (each gets its own run id); the configured cap may reject a new
-  one, in which case the error names the active run ids. Omit to use the default
-  mode from Settings.
 - `directory`: **always pass the absolute path of the repository/folder the
   review is about** when you know it (from the user, the workspace, or the files
   they reference). Every seat then starts in that folder instead of guessing a
@@ -119,6 +113,15 @@ arrive, the timeline, the report, and a Cancel action.
 
 ## Rules
 
+- Never choose or override the run mode and never impose a time limit. Whether a
+  council runs in the foreground or in the background is a deployment setting
+  (Settings → Council Review → Runtime → Background councils), and the plugin has
+  its own time controls (round limit / auto rounds, fallback time limit). There is
+  no `background`, timeout or deadline argument — do not pass one, do not ask the
+  user to set one for a single run, and do not cancel or restart a council because
+  it is taking a while. Call `council_review` and let it run its course; if the
+  deployment runs in background mode the tool returns a run id immediately and the
+  completion message arrives in this chat when the run ends.
 - Include the real material, not a summary. The council reviews exactly what you
   pass in.
 - Pass `directory` for any code review. A seat that has to search for the repo

@@ -55,7 +55,7 @@ served bundle is stale.
   `fallbacks[]`, the report renders §3b, and the room marks the seat with the
   route that actually served it. In-turn switching is impossible (CONTRACTS §5b),
   which is why every attempt is a new activation.
-- **Background councils.** With `background: true` the tool returns immediately;
+- **Background councils.** With `background.defaultMode: 'background'` the tool returns immediately;
   the run owns a private AbortController (the tool's exec.signal is not forwarded),
   so the main chat stays usable. On completion the plugin calls
   `agent.followup()` on the calling agent with a capped report message. Admission

@@ -139,8 +139,15 @@ forever.
 | `directory` | string | no | session working directory | Absolute path of the repo/folder under review. Every seat starts there, so they do not waste turns locating the code. |
 | `run_id` | string | no | none | Reserved for internal use; an id that already exists (live or persisted) is rejected, so run history is never overwritten. |
 
-The tool returns `{ runId, status, rounds, report, summary }`, where `report` is
-the full markdown report and `summary` is a one-line status.
+The run mode (foreground or background) is **not** a parameter: it comes from
+`background.defaultMode` in Settings. The calling model also gets no timeout,
+deadline or max-execution argument — the plugin's own time controls (round limit /
+auto rounds, fallback time limit) govern how long a council may run. The model is
+expected to call `council_review` and let it run its course.
+
+The tool returns `{ runId, status, rounds, report, summary, background }`, where
+`report` is the full markdown report, `summary` is a one-line status and
+`background` tells the caller whether the run was started in the background.
 
 ## Statuses and the report
 
@@ -327,7 +334,7 @@ by default).
 | `securityWeight` | `2` | Weight of the single security seat (integer, 2 or 3); every other seat is 1. The 75% lock is fixed and not a setting. |
 | `securitySeatRequired` | `true` | When on, one dedicated security seat carries `securityWeight`. When off, no security seat is seated: every seat weighs 1 and the seat count stays odd, so the weighted lock cannot tie 50/50. |
 | `fallback` | off | Optional ordered model fallback for council children — see [Model fallback](#model-fallback). |
-| `background` | foreground, cap 64 | Background councils: the tool returns immediately and the report arrives as a chat message; see [Background councils](#background-councils). |
+| `background` | foreground, cap 64 | Background councils: the tool returns immediately and the report arrives as a chat message. Settings-only — the calling model cannot override the mode and gets no timeout argument; see [Background councils](#background-councils). |
 | `maxRounds` | `1` | Bounded round limit, 0..10. `0` = the lead decides (auto). `1` = single review. `2-10` = review and revision collaboration loop. |
 | `concurrency` | `3` | Maximum reviewer activations in flight, 1..`maxSeats`. DSH still caps live children per agent tree, so a seat above that shared cap waits for a slot instead of failing. |
 | `noProgressRounds` | `1` | Stop after this many rounds without revision progress. |
@@ -406,9 +413,12 @@ informs the round count in auto mode.
 
 ### Background councils
 
-Call `council_review` with **`background: true`** (or set the default mode in
-Settings → Council Review → **Background councils**) and the tool returns
-immediately with the run id — the chat stays fully usable while the council works.
+Set the mode in Settings → Council Review → **Runtime → Background councils**
+(`background.defaultMode: "background"`). The calling model has **no** mode switch
+or timeout argument: a council always follows the configured mode, and the tool
+schema exposes no `background`, timeout or deadline parameter. In background mode
+the tool returns immediately with the run id — the chat stays fully usable while
+the council works.
 When the run ends, a completion message (`<council_review_complete>`) is delivered
 to this chat with the status, summary and a capped report excerpt, so the main model
 can read and process it in its next turn. The full report stays in the run record

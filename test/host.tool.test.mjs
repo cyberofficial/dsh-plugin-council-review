@@ -154,6 +154,13 @@ test('apply registers council_review and the four exact API routes', async () =>
     // Seat-agent selection is part of the model-facing contract.
     assert.equal(TOOL_PARAMETERS.properties.agents.type, 'array')
     assert.deepEqual(TOOL_PARAMETERS.properties.agents.items, { type: 'string' })
+    // Run mode and time limits are settings-owned: the calling model gets no
+    // foreground/background switch and no timeout/deadline argument.
+    assert.equal('background' in TOOL_PARAMETERS.properties, false)
+    assert.equal('timeout' in TOOL_PARAMETERS.properties, false)
+    for (const key of Object.keys(TOOL_PARAMETERS.properties)) {
+      assert.equal(/timeout|deadline|max_?time|duration|max_?exec/i.test(key), false, `unexpected time control: ${key}`)
+    }
   } finally {
     await cleanup()
   }

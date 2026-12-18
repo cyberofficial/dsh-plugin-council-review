@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { apply } from '../lib/index.js'
+import { apply, TOOL_PARAMETERS } from '../lib/index.js'
 import { buildCompletionBlock, checkAdmission, deliverCompletion, TERMINAL_STATUSES } from '../lib/host/background.js'
 import { createActiveRuns } from '../lib/host/active-runs.js'
 import { defaultSettings } from '../lib/host/settings-store.js'
@@ -84,6 +84,13 @@ function makeCtx({ outputs = defaultOutputs, settings } = {}) {
   }
   const config = { settings: settings ?? defaultSettings() }
   return { ctx, config, agent, calls, followups, steers }
+}
+
+/** Settings with background mode on (run mode is settings-only, not a tool arg). */
+function backgroundMode(overrides = {}) {
+  const settings = defaultSettings()
+  settings.background = { ...settings.background, ...overrides, defaultMode: 'background' }
+  return settings
 }
 
 async function makeHome() {
@@ -168,11 +175,11 @@ test('active-runs tracks per-session counts', () => {
 test('background tool call returns immediately and delivers completion once', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, followups, steers } = makeCtx()
+    const { ctx, config, agent, followups, steers } = makeCtx({ settings: backgroundMode() })
     config.home = home
     await apply(ctx, config)
     const result = await ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(agent),
     )
     assert.equal(result.background, true)
@@ -198,13 +205,14 @@ test('aborting the tool exec signal does not cancel a background run', async () 
     let release
     const gate = new Promise(resolve => { release = resolve })
     const { ctx, config, agent, followups, steers } = makeCtx({
+      settings: backgroundMode(),
       outputs: call => (parseLabel(call.label)?.role === 'reviewer' ? gate.then(() => defaultOutputs(call)) : defaultOutputs(call)),
     })
     config.home = home
     await apply(ctx, config)
     const execSignal = new AbortController()
     const promise = ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(agent, execSignal.signal),
     )
     const result = await promise
@@ -235,17 +243,17 @@ test('maxConcurrent 0 disables the tool; at cap rejects naming active runs', asy
 
     // At cap with two live background runs.
     const { ctx, config, agent } = makeCtx({
-      settings: { ...defaultSettings(), background: { ...defaultSettings().background, maxConcurrent: 2 } },
+      settings: backgroundMode({ maxConcurrent: 2 }),
       outputs: () => ({ pending: true }),
     })
     config.home = home
     await apply(ctx, config)
-    const first = await ctx.toolDefinition.execute({ proposal: 'p1', outcome: 'o', background: true }, execFor(agent))
-    const second = await ctx.toolDefinition.execute({ proposal: 'p2', outcome: 'o', background: true }, execFor(agent))
+    const first = await ctx.toolDefinition.execute({ proposal: 'p1', outcome: 'o' }, execFor(agent))
+    const second = await ctx.toolDefinition.execute({ proposal: 'p2', outcome: 'o' }, execFor(agent))
     assert.equal(first.status, 'running')
     assert.equal(second.status, 'running')
     await assert.rejects(
-      ctx.toolDefinition.execute({ proposal: 'p3', outcome: 'o', background: true }, execFor(agent)),
+      ctx.toolDefinition.execute({ proposal: 'p3', outcome: 'o' }, execFor(agent)),
       new RegExp(`2/2.*${first.runId}`, 'u'),
     )
   } finally {
@@ -256,13 +264,13 @@ test('maxConcurrent 0 disables the tool; at cap rejects naming active runs', asy
 test('multiple background councils run concurrently in one chat and each delivers', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, steers } = makeCtx()
+    const { ctx, config, agent, steers } = makeCtx({ settings: backgroundMode() })
     config.home = home
     await apply(ctx, config)
     const results = await Promise.all([
-      ctx.toolDefinition.execute({ proposal: 'p1', outcome: 'o1', council_size: 3, background: true }, execFor(agent)),
-      ctx.toolDefinition.execute({ proposal: 'p2', outcome: 'o2', council_size: 3, background: true }, execFor(agent)),
-      ctx.toolDefinition.execute({ proposal: 'p3', outcome: 'o3', council_size: 3, background: true }, execFor(agent)),
+      ctx.toolDefinition.execute({ proposal: 'p1', outcome: 'o1', council_size: 3 }, execFor(agent)),
+      ctx.toolDefinition.execute({ proposal: 'p2', outcome: 'o2', council_size: 3 }, execFor(agent)),
+      ctx.toolDefinition.execute({ proposal: 'p3', outcome: 'o3', council_size: 3 }, execFor(agent)),
     ])
     assert.equal(results.every(result => result.status === 'running'), true)
     const ids = results.map(result => result.runId)
@@ -304,7 +312,7 @@ test('foreground default is unchanged: execute awaits the full run', async () =>
 test('completion delivery survives Cordis strict service access (captured agent)', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent, steers } = makeCtx()
+    const { ctx, config, agent, steers } = makeCtx({ settings: backgroundMode() })
     // Emulate Cordis: reading a non-injected service property throws.
     Object.defineProperty(ctx, 'agents', {
       configurable: true,
@@ -313,7 +321,7 @@ test('completion delivery survives Cordis strict service access (captured agent)
     config.home = home
     await apply(ctx, config)
     const result = await ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(agent),
     )
     assert.equal(result.status, 'running')
@@ -330,14 +338,14 @@ test('completion delivery survives Cordis strict service access (captured agent)
 test('a failed delivery is recorded on the run instead of vanishing', async () => {
   const { home, cleanup } = await makeHome()
   try {
-    const { ctx, config, agent } = makeCtx()
+    const { ctx, config, agent } = makeCtx({ settings: backgroundMode() })
     // Remove both delivery surfaces: the failure must be recorded on the run.
     delete agent.followup
     delete agent.steer
     config.home = home
     await apply(ctx, config)
     await ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(agent),
     )
     const { readFile, readdir } = await import('node:fs/promises')
@@ -374,11 +382,11 @@ test('default delivery is immediate (steer) and can be switched to queued (follo
   try {
     // Default settings -> steer.
     assert.equal(defaultSettings().background.completionDelivery, 'steer')
-    const immediate = makeCtx()
+    const immediate = makeCtx({ settings: backgroundMode() })
     immediate.config.home = home
     await apply(immediate.ctx, immediate.config)
     await immediate.ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(immediate.agent),
     )
     for (let i = 0; i < 200 && immediate.steers.length === 0; i += 1) {
@@ -396,16 +404,11 @@ test('default delivery is immediate (steer) and can be switched to queued (follo
     assert.ok(Array.isArray(steered.content) && steered.content.length > 0)
 
     // Queued mode.
-    const queued = makeCtx({
-      settings: {
-        ...defaultSettings(),
-        background: { ...defaultSettings().background, completionDelivery: 'followup' },
-      },
-    })
+    const queued = makeCtx({ settings: backgroundMode({ completionDelivery: 'followup' }) })
     queued.config.home = home
     await apply(queued.ctx, queued.config)
     await queued.ctx.toolDefinition.execute(
-      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      { proposal: 'p', outcome: 'o', council_size: 3 },
       execFor(queued.agent),
     )
     for (let i = 0; i < 200 && queued.followups.length === 0; i += 1) {
@@ -420,3 +423,44 @@ test('default delivery is immediate (steer) and can be switched to queued (follo
   }
 })
 
+
+test('the calling model cannot choose the run mode or set a timeout', async () => {
+  // The model-facing schema has no background switch and no time-control knob.
+  assert.equal('background' in TOOL_PARAMETERS.properties, false)
+  assert.equal('timeout' in TOOL_PARAMETERS.properties, false)
+  for (const key of Object.keys(TOOL_PARAMETERS.properties)) {
+    assert.equal(/timeout|deadline|max_?time|duration|max_?exec/i.test(key), false, `unexpected time control: ${key}`)
+  }
+
+  const { home, cleanup } = await makeHome()
+  try {
+    // Settings say background: a rogue background:false argument is ignored.
+    const bg = makeCtx({ settings: backgroundMode() })
+    bg.config.home = home
+    await apply(bg.ctx, bg.config)
+    const started = await bg.ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: false },
+      execFor(bg.agent),
+    )
+    assert.equal(started.status, 'running', 'mode must follow settings, not the argument')
+    assert.equal(started.background, true)
+    for (let i = 0; i < 200 && bg.steers.length === 0; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(bg.steers.length, 1, 'background run must still finish and deliver')
+
+    // Settings say foreground: a rogue background:true argument is ignored.
+    const fg = makeCtx()
+    fg.config.home = home
+    await apply(fg.ctx, fg.config)
+    const result = await fg.ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3, background: true },
+      execFor(fg.agent),
+    )
+    assert.equal(result.background, false, 'foreground settings must win over the argument')
+    assert.equal(result.status, 'approved')
+    assert.equal(fg.steers.length, 0)
+  } finally {
+    await cleanup()
+  }
+})

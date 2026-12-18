@@ -364,9 +364,13 @@ Invariants:
 
 ## 5c. Background runs and completion delivery
 
-With `background: true` (or `background.defaultMode: 'background'`), `execute()`
-returns `{ runId, status: 'running', background: true, … }` as soon as the run is
-registered. The run's lifetime is owned by a private AbortController in
+With `background.defaultMode: 'background'`, `execute()` returns
+`{ runId, status: 'running', background: true, … }` as soon as the run is
+registered. The run mode is settings-only: there is no `background` tool argument,
+and a caller-supplied `background` value is ignored (the calling model cannot
+choose foreground/background). Likewise the tool schema has no timeout, deadline
+or max-execution argument; the only time controls are plugin settings (round limit
+/ auto rounds, fallback `timeLimitSeconds`) and the room's Cancel action. The run's lifetime is owned by a private AbortController in
 `active-runs` — the tool call's `exec.signal` is NOT forwarded in background mode,
 so ending the turn never cancels the run. Only `/cancel`, plugin unload, or harness
 shutdown abort it.
