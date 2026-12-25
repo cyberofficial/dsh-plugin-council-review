@@ -459,3 +459,24 @@ test('reviewer and security prompts require a rationale and concrete findings fo
     assert.match(prompt, /A bare verdict is an invalid vote/u)
   }
 })
+
+test('parseJsonObjectFromText recovers JSON from 0.4-style text replies', async () => {
+  const { parseJsonObjectFromText } = await import('../lib/engine/prompts.js')
+  // Bare object.
+  assert.deepEqual(parseJsonObjectFromText('{"verdict":"approve","findings":[]}'), { verdict: 'approve', findings: [] })
+  // Fenced.
+  const fenced = 'Here is the vote:\n```json\n{"verdict":"reject","findings":[{"id":"f1"}]}\n```\nDone.'
+  assert.equal(parseJsonObjectFromText(fenced).verdict, 'reject')
+  // Prose around balanced braces.
+  const prose = 'My answer is {"brief":"look at x","items":[1,2]} as requested.'
+  assert.equal(parseJsonObjectFromText(prose).brief, 'look at x')
+  // Trailing commas tolerated.
+  assert.equal(parseJsonObjectFromText('{"a":1,"b":2,}').a, 1)
+  // Nested objects.
+  const nested = parseJsonObjectFromText('{"patch":"d","meta":{"round":2,"seats":[{"id":"s1"}]}}')
+  assert.equal(nested.meta.round, 2)
+  // No object -> undefined, never throws.
+  assert.equal(parseJsonObjectFromText('no json here'), undefined)
+  assert.equal(parseJsonObjectFromText(''), undefined)
+  assert.equal(parseJsonObjectFromText(undefined), undefined)
+})

@@ -464,3 +464,34 @@ test('the calling model cannot choose the run mode or set a timeout', async () =
     await cleanup()
   }
 })
+
+test('0.4 text-only child output (structured channel removed) completes a council', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    // DSH >= 0.3 has no structured_output tool and no result.structured: every
+    // child answers with its JSON object as final message text.
+    const textOutputs = (call) => {
+      const parsed = parseLabel(call.label)
+      if (parsed === undefined) return { text: '' }
+      if (parsed.role === 'reviewer' || parsed.role === 'security') {
+        return { text: JSON.stringify({ verdict: 'approve', findings: [], summary: 'text-only vote' }) }
+      }
+      if (parsed.role === 'compiler') return { text: JSON.stringify({ brief: 'brief' }) }
+      if (parsed.role === 'worker') return { text: JSON.stringify({ changeSummary: 'changed', patch: 'diff' }) }
+      return { text: '' }
+    }
+    const { ctx, config, agent } = makeCtx({ outputs: textOutputs })
+    config.home = home
+    await apply(ctx, config)
+    // Default settings -> foreground: execute awaits the full run.
+    const result = await ctx.toolDefinition.execute(
+      { proposal: 'p', outcome: 'o', council_size: 3 },
+      execFor(agent),
+    )
+    assert.equal(result.background, false)
+    assert.equal(result.status, 'approved')
+    assert.match(result.report, /Council Review/u)
+  } finally {
+    await cleanup()
+  }
+})
