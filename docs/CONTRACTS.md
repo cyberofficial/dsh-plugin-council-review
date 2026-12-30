@@ -497,8 +497,9 @@ export async function runCouncil({ ctx, agent, args, config, signal, onEvent })
 export function createRunState(...)   // -> run object (see §8)
 ```
 Child activation MUST go through `ctx.subagents.startActivation({ provider: 'spawn', delivery:
-'caller', signal, cwd, prompt, parent: agent, agentOptions, outputSchema })` and keep
-`activation.childId` as the seat session id. Every activation is disposed in a `finally`.
+'caller', signal, cwd, prompt, parent: agent, agentOptions })` and keep
+`activation.childId` as the seat session id. (DSH >= 0.3 removed `outputSchema`; children
+return JSON as final text, parsed by the host.) Every activation is disposed in a `finally`.
 A parent model change during the run must NOT change the captured run models.
 
 Shared-pool capacity: DSH caps live child activations per agent tree (default 8) and shares that
