@@ -136,10 +136,10 @@ test('lead prompt requires goal, scope, dependencies, exact revision, odd sizing
   assert.match(prompt, /recommendation/i)
   assert.match(prompt, /\{\{minSeats\}\}/)
   assert.match(prompt, /\{\{maxSeats\}\}/)
-  // The lead must submit the plan through structured_output with the same keys
-  // its JSON schema accepts (not a plain-text JSON block with stale field names).
-  assert.match(prompt, /structured_output tool/u)
-  assert.match(prompt, /plain-text answer does not count/u)
+  // The lead returns the plan as a final JSON message with the same keys its
+  // JSON schema accepts (not a tool call or a plain-text block with stale names).
+  assert.match(prompt, /ONLY the plan JSON object as your final assistant message/u)
+  assert.doesNotMatch(prompt, /structured_output/u)
   for (const key of [
     'revisionId', 'council_size', 'focus', 'areas', 'rounds', 'roundsReason',
     'goal', 'scope', 'dependencies', 'outOfScope',
@@ -246,7 +246,8 @@ test('round 2+ reviewers and the worker see the CURRENT revised body, and childr
     // Children are expected to verify the revision against real code and context.
     assert.match(prompt, /read files|read-only/iu, 'child prompts must allow read-only evidence gathering')
     assert.match(prompt, /never modify|never modify files|edits are\s*allowed only/iu, 'child prompts must forbid unrequested writes')
-    assert.match(prompt, /structured_output tool/iu, 'child prompts must demand the structured_output call')
+    assert.match(prompt, /final assistant message|final message|ONLY the JSON object/iu, 'child prompts must demand a final JSON reply')
+    assert.doesNotMatch(prompt, /structured_output/iu, 'child prompts must not mention the removed structured_output tool')
     assert.doesNotMatch(prompt, /do not call any other tool/iu, 'children must not be forbidden from gathering context')
   }
   assert.match(reviewer, /web search/iu, 'reviewers may use web search when available')

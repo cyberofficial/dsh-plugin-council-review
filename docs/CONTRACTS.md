@@ -309,8 +309,7 @@ Required template content (verbatim requirements):
   revision; choose an odd reviewer count in [min,max]; never cast votes; the prompt is
   authoritative for the task, so the lead must not search for the run record, session files
   or plugin source to learn the task (read-only repository inspection is allowed); finish by
-  calling `structured_output` with the LEAD_OUTPUT_SCHEMA fields (a plain-text JSON block is
-  only the fallback when the tool is unavailable).
+  replying with only the plan JSON object (the LEAD_OUTPUT_SCHEMA fields) as its final message.
 
 Structured reply shapes (strict JSON Schemas, `additionalProperties: false`; the role
 protocol skills and the inline prompt JSON blocks must name exactly these fields):
@@ -400,7 +399,7 @@ User-facing entry point: the **skill**. `apply()` registers four skills through
 `ctx.skills.register`: `council-review` (model- and user-invocable) plus the
 role protocols `council-review-seat`, `council-review-compiler` and
 `council-review-worker` (model-invocable only). Each role protocol defines that
-child's evidence rules and required `structured_output` reply, and every child
+child's evidence rules and required JSON-only final-message reply, and every child
 task prompt begins by instructing the child to load its role skill (the inline
 format is the fallback). The skill tells the model when a council is appropriate, the
 `council_review` tool arguments, the fixed vote lock, and the safety rules.
@@ -536,11 +535,12 @@ export const LEAD_OUTPUT_SCHEMA = {
 ```
 
 Rules:
-- The lead must submit the plan by calling `structured_output` with the schema fields
+- The lead returns the plan as a JSON-only final message with the schema fields
   above; its prompt's JSON example uses exactly those keys (not `size`/`plain text`).
-  The host still accepts a plain-text JSON reply as a fallback for older prompts/overrides.
-- `plan.details` renders the structured plan as pretty JSON when `structured_output` was
-  used (complete goal, scope, dependencies, outOfScope, ...); a plain-text reply is shown
+  The host parses the JSON object from the child's final text, including fenced or
+  prose-wrapped replies, and still accepts a plain-text JSON reply for older prompts/overrides.
+- `plan.details` renders the structured plan as pretty JSON when a JSON object was
+  parsed (complete goal, scope, dependencies, outOfScope, ...); a plain-text reply is shown
   as-is.
 - `maxRounds: 0` requested on the run (from settings `maxRounds` or the tool `rounds` argument)
   means **auto**. An auto run ALWAYS starts the model lead planning child, even when
@@ -588,8 +588,8 @@ export const VOTE_OUTPUT_SCHEMA = {
 ```
 
 Rules:
-- The harness rejects an incomplete `structured_output` call, so a seat must submit its
-  `summary` and `findings` in the same turn as its `verdict`; a bare verdict is not a usable vote.
+- A seat must return its `summary` and `findings` in the same JSON final message as its
+  `verdict`; a bare verdict is not a usable vote.
   A `reject` must cite at least one concrete finding (location, condition, impact, evidence).
 - `buildVote({ seatId, revisionId, structured, text, stopReason })` accepts a structurally complete
   vote. If the child submitted a verdict without `summary`/`findings`, buildVote recovers the

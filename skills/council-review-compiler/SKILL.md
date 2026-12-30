@@ -33,7 +33,7 @@ message and use it for verification.
 
 ## Reply format (required)
 
-Finish by calling the **`structured_output` tool** with exactly these fields:
+Finish by replying with **only a JSON object** as your final assistant message, with no tool call and no surrounding prose, using exactly these fields:
 
 ```json
 {
@@ -44,7 +44,7 @@ Finish by calling the **`structured_output` tool** with exactly these fields:
 }
 ```
 
-- The tool call is the reply; do not answer in prose instead of it.
+- The JSON object is the reply; do not answer in prose instead of it, and do not call a structured-output tool; DSH no longer provides one.
 - `brief` is required and is the compiled brief the worker revises from. Every
   merged finding must appear in it with a stable sequential id (`F1`, `F2`, …),
   its severity, the seat ids that raised it (`seats: ["seat-1", "seat-3"]`), the
@@ -53,5 +53,3 @@ Finish by calling the **`structured_output` tool** with exactly these fields:
   `unresolvedSecurity`. Do not send a separate `findings` array; the merged
   findings live in the `brief` text.
 - `disagreements` and `unresolvedSecurity` are string arrays (use `[]` when none).
-- If `structured_output` is unavailable, reply with only this JSON object as your
-  final message.

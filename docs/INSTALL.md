@@ -143,6 +143,7 @@ that directory is permanent and unnecessary unless you want a clean slate.
 | Plugin inventory shows **Reason: Invalid effect** (0.1.0 only) | The Cordis plugin `apply()` resolved to a value; Cordis treats the result as a disposer | Fixed in 0.1.1 and later (`apply()` resolves to `undefined`); current version 0.10.5. |
 | Run ends `blocked` | The run could not proceed (for example an activation failed for the chosen model) | Check the reported error/model route; fix the model selection or settings and rerun. |
 | A real review is slow or costs tokens | Each seat and round is a real child model call | That is the design: prefer 3 seats, `maxRounds: 3`, and a cheaper reviewer model via role overrides for exploratory reviews. |
+| Child replies mention or wait for `structured_output` after upgrading | Saved custom prompt overrides predate the JSON-only final-message protocol | Reset the affected role prompt to its shipped default in **Settings → Council Review**, or remove the override in `$DSH_HOME/council-review/settings.json`, then restart the harness. |
 
 The plugin stores no credentials: settings and run records are plain JSON under
 `$DSH_HOME/council-review/`. Model calls are made by the harness under the

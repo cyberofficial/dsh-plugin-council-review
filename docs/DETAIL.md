@@ -64,7 +64,7 @@ served bundle is stale.
 - **Role protocol skills.** The plugin also registers `council-review-seat`,
   `council-review-compiler` and `council-review-worker` (model-invocable only).
   Every child task message begins with an instruction to load its role skill; the
-  skill defines the evidence rules and the exact `structured_output` reply shape.
+  skill defines the evidence rules and the exact JSON-only final-message reply shape.
   The inline format in the prompt remains the fallback when a child cannot load a
   skill.
 - **`council-review` skill (user-facing).** `apply()` reads
@@ -77,7 +77,7 @@ served bundle is stale.
   half opens the Council Room when the row reaches its `start` phase, and the
   tool resolves with `{ runId, status, rounds, report, summary }`. A seat whose
   child reported a provider error but still returned a complete JSON verdict is
-  admitted as a vote; prompts additionally require the `structured_output` call. The room's
+  admitted as a vote; prompts additionally require a JSON-only final message. The room's
   Cancel action aborts the run through the active-run registry; a cancelled turn
   (`exec.signal`) forwards into the same controller and the tool still returns a
   cancelled report instead of throwing.

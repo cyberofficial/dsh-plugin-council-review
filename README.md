@@ -85,8 +85,8 @@ Four skills ship with the plugin:
 
 The seat, compiler and worker task messages start with a **reply-protocol
 instruction**: they must load their role skill (`council-review-seat`, etc.) before
-working, because it defines the required final reply (`structured_output` call with
-the exact JSON fields). The reply schemas are strict: seat replies use `verdict`,
+working, because it defines the required final reply (one JSON object as its final
+message, with the exact fields). The reply shapes are strict: seat replies use `verdict`,
 `summary` and `findings`; compiler replies use `brief`, `summary`, `disagreements`
 and `unresolvedSecurity`; worker replies use `changeSummary`, `patch`,
 `filesChanged` and `summary`. If a child cannot load the skill, the same format is
@@ -108,7 +108,7 @@ the user-facing skill list.
 The **lead plan** at the bench renders in full (goal, scope, council size and
 weight, rounds — or the lead child's complete reply when model planning is
 enabled), with a “Show full lead plan (N lines)” toggle when it is long. Nothing
-is ellipsized. The model lead submits that plan through `structured_output` with
+is ellipsized. The model lead returns that plan as a JSON-only final message with
 the same fields as its prompt example, so the bench shows the complete structured
 plan.
 

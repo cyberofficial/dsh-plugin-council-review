@@ -31,7 +31,7 @@ revision text/diff, and the working directory.
 
 ## Reply format (required)
 
-Finish by calling the **`structured_output` tool** with exactly these fields:
+Finish by replying with **only a JSON object** as your final assistant message, with no tool call and no surrounding prose, using exactly these fields:
 
 ```json
 {
@@ -49,6 +49,5 @@ Finish by calling the **`structured_output` tool** with exactly these fields:
   `summary`. Do not send `appliedPaths` or any other fields.
 - `changeSummary` is shown in the Council Room and report and, when no patch is
   returned, becomes the next revision text, so keep it accurate.
-- The tool call is the reply; do not answer in prose instead of it.
-- If `structured_output` is unavailable, reply with only this JSON object as your
-  final message.
+- The JSON object is the reply; do not answer in prose instead of it, and do not
+  call a structured-output tool; DSH no longer provides one.

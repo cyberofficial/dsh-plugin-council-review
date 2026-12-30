@@ -87,13 +87,14 @@ test('role protocol skills define the required reply format', async () => {
     const text = await readFile(join(root, 'skills', dir, 'SKILL.md'), 'utf8')
     const skill = parseSkill(text, `skills/${dir}/SKILL.md`, { userInvocable: false })
     assert.ok(skill.content.length > 800, `${dir} must be a real protocol`)
-    assert.match(skill.content, /structured_output/u, `${dir} must demand the structured_output call`)
+    assert.match(skill.content, /final assistant message|final message/iu, `${dir} must demand a final JSON reply`)
+    assert.doesNotMatch(skill.content, /structured_output/u, `${dir} must not reference the removed structured_output tool`)
     assert.match(skill.content, marker, `${dir} must document its reply fields`)
     assert.equal(skill.invocation.userInvocable, false)
   }
 })
 
-test('role protocol skills match the strict structured-output schemas', async () => {
+test('role protocol skills match the strict reply JSON shapes', async () => {
   const read = dir => readFile(join(root, 'skills', dir, 'SKILL.md'), 'utf8')
   const seat = await read('council-review-seat')
   assert.match(seat, /MUST carry all three required fields/u)
