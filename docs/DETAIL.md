@@ -105,7 +105,7 @@ served bundle is stale.
 
 ```js
 export const name = 'dsh-plugin-council-review'
-export const inject = ['tools', 'subagents', 'llm', 'sessionProjections', 'connection']
+export const inject = ['tools', 'skills', 'subagents', 'llm', 'connection']
 export async function apply(ctx, config) { /* registrations */ }
 ```
 

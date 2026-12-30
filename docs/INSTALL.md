@@ -6,7 +6,7 @@ Web GUI shown at `http://127.0.0.1:3080` by default. Nothing here changes a
 running profile until you run the install command yourself: building and testing
 the plugin is read-only.
 
-Target harness version: DSH **0.2.2-rc.3** (the version this plugin's host and
+Target harness version: DSH **0.4.0-rc.1** (the version this plugin's host and
 client halves are written against). The Web GUI is required for the Council Room
 and the Settings section; the `council_review` tool itself works in any session
 profile that loads the plugin.
@@ -140,7 +140,7 @@ that directory is permanent and unnecessary unless you want a clean slate.
 | Model validation error naming a role/provider/model | The chosen route is not in the catalog, its reasoning effort is unknown, or the session may not delegate to it | Pick the route from the Settings pickers (fed by the live catalog), or clear the override to inherit the active model. |
 | Child activation / concurrency errors | Too many reviewer children in flight for the harness/provider limits | Lower `concurrency` (and/or `maxSeats`) in Settings → Council Review; retry the run. |
 | Run ends `cancelled` | The calling session aborted the tool call | Expected: children are disposed and a cancelled report is still returned/persisted. Start a new run to continue. |
-| Plugin inventory shows **Reason: Invalid effect** (0.1.0 only) | The Cordis plugin `apply()` resolved to a value; Cordis treats the result as a disposer | Fixed in 0.1.1 and later (`apply()` resolves to `undefined`); current version 0.3.0. |
+| Plugin inventory shows **Reason: Invalid effect** (0.1.0 only) | The Cordis plugin `apply()` resolved to a value; Cordis treats the result as a disposer | Fixed in 0.1.1 and later (`apply()` resolves to `undefined`); current version 0.10.5. |
 | Run ends `blocked` | The run could not proceed (for example an activation failed for the chosen model) | Check the reported error/model route; fix the model selection or settings and rerun. |
 | A real review is slow or costs tokens | Each seat and round is a real child model call | That is the design: prefer 3 seats, `maxRounds: 3`, and a cheaper reviewer model via role overrides for exploratory reviews. |
 

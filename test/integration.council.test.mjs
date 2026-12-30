@@ -99,29 +99,9 @@ function finding(id, seatId, evidence) {
   }
 }
 
-/**
- * Fake sessionProjections service. DSH obtains the run's allowed child routes from the
- * projection handle apply() registers under the key 'councilReviewModelPolicy'.
- */
-function createProjections() {
-  const projections = new Map()
-  const wrap = (key, definition) => ({
-    key,
-    ...(definition && typeof definition === 'object' ? definition : {}),
-    stateOf() { return ALLOWED_ROUTES },
-  })
-  const service = {
-    register(...args) {
-      const key = typeof args[0] === 'string' ? args[0] : args[0]?.key
-      const definition = typeof args[0] === 'string' ? args[1] : args[0]
-      const handle = wrap(key, definition)
-      projections.set(key, handle)
-      return handle
-    },
-    get(key) { return projections.get(key) },
-    stateOf() { return ALLOWED_ROUTES },
-  }
-  return service
+/** Fake subagentModelSelection service: DSH's live authorized child-route setting. */
+function createModelSelection() {
+  return { allowedRoutes: () => ALLOWED_ROUTES }
 }
 
 /** Fake child harness: script(record) -> { kind: 'value'|'reject'|'throw', structured }. */
@@ -183,7 +163,7 @@ function createHarness(script) {
         return { provider: providerId, id: model.id, name: model.name, reasoning: model.reasoning }
       },
     },
-    sessionProjections: createProjections(),
+    subagentModelSelection: createModelSelection(),
   }
 
   const ctx = {

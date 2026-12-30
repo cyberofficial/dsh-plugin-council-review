@@ -5,7 +5,7 @@ change is needed, message the Lead with the exact proposed signature change and 
 Do not silently rename fields another module already consumes.
 
 Package root: this repository (the directory containing `package.json`).
-Target DSH: 0.2.2-rc.3, packages under
+Target DSH: 0.4.0-rc.1, packages under
 `<dsh-install>/node_modules/@deepseek-ai/` (the installed DSH packages).
 Read-only reference: those packages' `src/` and `docs/`.
 
@@ -394,7 +394,7 @@ has `maxConcurrent` live runs (naming them) and rejects every call when
 
 ## 6. `lib/host/*` + `lib/index.js` (host wiring)
 
-Entry: `export const inject = ['tools', 'skills', 'subagents', 'llm', 'sessionProjections', 'connection']`
+Entry: `export const inject = ['tools', 'skills', 'subagents', 'llm', 'connection']` (the optional `subagentModelSelection` service is read defensively via `ctx.get`, not injected).
 
 User-facing entry point: the **skill**. `apply()` registers four skills through
 `ctx.skills.register`: `council-review` (model- and user-invocable) plus the

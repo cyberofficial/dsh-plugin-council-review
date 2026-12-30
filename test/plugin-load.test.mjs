@@ -74,7 +74,7 @@ function createHostCtx({ failActivation = false } = {}) {
       listModels() { return [] },
       async resolveModelInfo() { throw new Error('unknown model') },
     },
-    sessionProjections: { get() { return undefined }, list() { return [] } },
+    subagentModelSelection: { allowedRoutes: () => undefined },
     webServer: {},
   }
   const ctx = {
@@ -128,9 +128,10 @@ test('plugin load: apply registers the council_review tool, routes and schema', 
 
   const mod = await loadHostModule()
   assert.ok(mod.inject, 'lib/index.js must export `inject`')
-  for (const service of ['tools', 'skills', 'subagents', 'connection']) {
+  for (const service of ['tools', 'skills', 'subagents', 'llm', 'connection']) {
     assert.ok(mod.inject.includes(service), `inject must include "${service}"`)
   }
+  assert.ok(!mod.inject.includes('sessionProjections'), 'sessionProjections is no longer an injected service')
   assert.equal(typeof mod.apply, 'function', 'lib/index.js must export apply(ctx, config)')
 
   const harness = createHostCtx()

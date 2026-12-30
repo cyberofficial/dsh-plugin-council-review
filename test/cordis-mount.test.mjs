@@ -71,7 +71,7 @@ function provideStubServices(ctx) {
   ctx.provide('tools', { register: noop })
   ctx.provide('subagents', { startActivation: async () => { throw new Error('mount test never activates children') } })
   ctx.provide('llm', { listProviders: () => [] })
-  ctx.provide('sessionProjections', { register: noop })
+  ctx.provide('subagentModelSelection', { allowedRoutes: () => undefined })
   ctx.provide('connection', { fetch: { register: noop } })
 }
 

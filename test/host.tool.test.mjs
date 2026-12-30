@@ -35,7 +35,7 @@ function defaultOutputs(call) {
 }
 
 /** Build a stub Context with scripted activations. */
-function makeCtx({ sessionRoutes = null, catalog, outputs = defaultOutputs, startError = null, sessionDir = process.cwd() } = {}) {
+function makeCtx({ sessionRoutes = null, selectionError = null, catalog, outputs = defaultOutputs, startError = null, sessionDir = process.cwd() } = {}) {
   const calls = []
   const created = []
   const disposals = []
@@ -101,8 +101,8 @@ function makeCtx({ sessionRoutes = null, catalog, outputs = defaultOutputs, star
       },
     },
     get(serviceName) {
-      if (serviceName === 'sessionProjections' && sessionRoutes !== null) {
-        return { stateOf: () => sessionRoutes }
+      if (serviceName === 'subagentModelSelection') {
+        return { allowedRoutes: () => { if (selectionError !== null) throw selectionError; return sessionRoutes } }
       }
       return ctx[serviceName]
     },
@@ -293,6 +293,28 @@ test('catalog-present but unauthorized route fails before activation', async () 
         proposal: 'p', outcome: 'o', models: { security: { provider: 'prov', model: 'm2' } },
       }, { agent: fakeAgent(), signal: new AbortController().signal }),
       /role "security".*UNAUTHORIZED_ROUTE/,
+    )
+    assert.equal(calls.length, 0)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('invalid model-selection setting fails before any activation', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const selectionError = Object.assign(
+      new Error('enabled subagent model selection requires at least one allowed model'),
+      { code: 'INVALID_MODEL_SELECTION_SETTINGS' },
+    )
+    const { ctx, calls } = makeCtx({ selectionError })
+    await apply(ctx, { home })
+    await assert.rejects(
+      ctx.toolDefinition.execute({
+        proposal: 'p', outcome: 'o',
+      }, { agent: fakeAgent(), signal: new AbortController().signal }),
+      error => error?.code === 'INVALID_MODEL_SELECTION_SETTINGS'
+        || /requires at least one allowed model/u.test(String(error?.message)),
     )
     assert.equal(calls.length, 0)
   } finally {

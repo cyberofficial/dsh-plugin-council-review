@@ -126,8 +126,8 @@ function makeCtx({ outputs, sessionRoutes = null, startError = null, startFailur
       },
     },
     get(serviceName) {
-      if (serviceName === 'sessionProjections' && sessionRoutes !== null) {
-        return { stateOf: () => sessionRoutes }
+      if (serviceName === 'subagentModelSelection') {
+        return { allowedRoutes: () => sessionRoutes }
       }
       return ctx[serviceName]
     },

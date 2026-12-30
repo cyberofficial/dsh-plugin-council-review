@@ -68,7 +68,6 @@ function activationRole(options) {
 function createHarness({ allowedRoutes = null, onActivation } = {}) {
   const tools = []
   const activations = []
-  const projections = new Map()
 
   const llm = {
     listProviders() { return PROVIDERS.map(({ id, name }) => ({ id, name })) },
@@ -84,27 +83,15 @@ function createHarness({ allowedRoutes = null, onActivation } = {}) {
     },
   }
 
-  const sessionProjections = {
-    register(...args) {
-      const key = typeof args[0] === 'string' ? args[0] : args[0]?.key
-      const definition = typeof args[0] === 'string' ? args[1] : args[0]
-      const handle = {
-        key,
-        ...(definition && typeof definition === 'object' ? definition : {}),
-        stateOf() { return allowedRoutes },
-      }
-      projections.set(key, handle)
-      return handle
-    },
-    get(key) { return projections.get(key) },
-    stateOf() { return allowedRoutes },
+  const subagentModelSelection = {
+    allowedRoutes() { return allowedRoutes },
   }
 
   const services = {
     tools: { register(definition) { tools.push(definition); return () => {} } },
     connection: { fetch: { register() { return async () => {} } } },
     llm,
-    sessionProjections,
+    subagentModelSelection,
     subagents: {
       startActivation(options) {
         const record = { options, index: activations.length, disposed: false }
