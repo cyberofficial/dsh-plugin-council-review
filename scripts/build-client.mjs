@@ -22,6 +22,9 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const partsDir = join(root, 'src', 'client', 'parts')
 const outputPath = join(root, 'lib', 'client.js')
 
+/** Normalize CRLF to LF so generated output and comparisons are checkout-independent. */
+const toLf = (text) => text.replace(/\r\n/g, '\n')
+
 /** Build the whole bundle text from the current parts. */
 function build() {
   const parts = readdirSync(partsDir)
@@ -63,7 +66,7 @@ ${bodies.join('')}    },
   } catch (error) {
     throw new Error(`build-client: generated bundle does not compile: ${error instanceof Error ? error.message : String(error)}`)
   }
-  return { source, parts }
+  return { source: toLf(source), parts }
 }
 
 const { source, parts } = build()
@@ -76,7 +79,7 @@ if (process.argv.includes('--check')) {
     console.error('build-client: lib/client.js is missing — run `npm run build`')
     process.exit(1)
   }
-  if (existing !== source) {
+  if (toLf(existing) !== source) {
     console.error('build-client: lib/client.js is stale — run `npm run build`')
     process.exit(1)
   }
