@@ -502,6 +502,31 @@ Child activation MUST go through `ctx.subagents.startActivation({ provider: 'spa
 return JSON as final text, parsed by the host.) Every activation is disposed in a `finally`.
 A parent model change during the run must NOT change the captured run models.
 
+Apply-mode authorization gate (host-side, fail-closed):
+- Before any child starts, every `authorized_paths` entry is normalized; entries containing
+  `..` segments or resolving outside the review directory fail the call with
+  `invalid authorized_paths: ...`.
+- After each worker step in `codeMode: 'apply'`, the host calls
+  `lib/host/path-policy.js#evaluateChangeSet({ root: run.directory, authorizedPaths,
+  filesChanged, patch, observedFiles })`. Candidates are the worker's declared
+  `filesChanged`, every path header in its patch (`diff --git`, `---`, `+++`), and (when the
+  review directory is a git worktree and git is available) files newly changed in the tree
+  across the worker step. A candidate is allowed when its root-relative POSIX path matches an
+  entry: non-glob entries match the exact file or anything under that directory; `*`, `?` and
+  `**` globs are supported; absolute patterns inside the root are converted to relative ones.
+  Any unauthorized or out-of-root path, or any pattern error, blocks the run before the new
+  revision is accepted.
+- On a violation the run ends `blocked` with `blockedReason` naming every violating path,
+  `run.authorization = { enforced: true, blocked: true, observed, at, violations, patternErrors }`,
+  `run.worker.status = 'blocked'`, an `authorization-blocked` timeline event, and a report
+  metadata bullet. On success `run.authorization = { enforced: true, blocked: false, observed,
+  at, checked, allowed }`. `observed` records whether the git worktree delta was available;
+  when it is not, the declared change set is still enforced. The host cannot intercept a
+  child's own tool calls, so this gate verifies the resulting change set rather than
+  preventing the write; reverting an unauthorized edit is the caller's action.
+- `filesChanged` from the worker is treated as an untrusted self-report and is never used as
+  the only authorization source.
+
 Shared-pool capacity: DSH caps live child activations per agent tree (default 8) and shares that
 pool with every child of the calling agent — direct subagent calls, teammates and other council
 runs. A start rejected with `ACTIVATION_LIMIT_REACHED` is therefore a queueing condition, not a

@@ -869,6 +869,94 @@ test('read-only default: code review requests a patch and never applies edits', 
   }
 })
 
+
+test('apply mode blocks worker changes outside authorized_paths before accepting the revision', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    // twoRoundOutputs' worker reports only limiter.js; only src/allowed.js is authorized.
+    const { ctx, calls } = makeCtx({ outputs: twoRoundOutputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: {
+        proposal: 'p', outcome: 'o', mode: 'auto', diff: '--- a\n+++ b',
+        directory: home, authorized_paths: ['src/allowed.js'],
+      },
+      config: { home, settings: { ...defaultSettings(), codeReviewDefault: 'apply', maxRounds: 2 } },
+    })
+    assert.equal(result.status, 'blocked')
+    assert.match(result.run.blockedReason, /authorized_paths/)
+    assert.match(result.run.blockedReason, /limiter\.js/)
+    assert.equal(result.run.authorization.enforced, true)
+    assert.equal(result.run.authorization.blocked, true)
+    assert.equal(result.run.worker.status, 'blocked')
+    assert.equal(result.run.authorization.observed, false, 'sandbox/git-unavailable falls back to declared set')
+    assert.match(result.report, /Apply-mode authorization[^\n]*blocked/)
+    assert.match(result.report, /Blocked reason[^\n]*authorized_paths/)
+    assert.match(result.summary, /authorized_paths/)
+    assert.equal(result.rounds, 1, 'the unauthorized revision must never be accepted')
+    assert.equal(calls.filter(call => parseLabel(call.label)?.round === 2).length, 0, 'no second-round activation')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('apply mode accepts a worker change inside authorized_paths', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const outputs = (call) => {
+      const parsed = parseLabel(call.label)
+      if (parsed?.role === 'worker') {
+        return {
+          structured: {
+            changeSummary: 'round changes',
+            patch: '--- a/src/allowed.js\n+++ b/src/allowed.js\n+limit()',
+          },
+        }
+      }
+      return twoRoundOutputs(call)
+    }
+    const { ctx } = makeCtx({ outputs })
+    const result = await runCouncil({
+      ctx,
+      agent: fakeAgent(),
+      args: {
+        proposal: 'p', outcome: 'o', mode: 'auto', diff: '--- a\n+++ b',
+        directory: home, authorized_paths: ['src/**'],
+      },
+      config: { home, settings: { ...defaultSettings(), codeReviewDefault: 'apply', maxRounds: 2 } },
+    })
+    assert.equal(result.status, 'approved')
+    assert.equal(result.run.authorization.enforced, true)
+    assert.equal(result.run.authorization.blocked, false)
+    assert.ok(result.run.authorization.allowed.includes('src/allowed.js'))
+  } finally {
+    await cleanup()
+  }
+})
+
+test('apply mode rejects escaping authorized_paths before any activation', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const { ctx, calls } = makeCtx({ outputs: twoRoundOutputs })
+    await assert.rejects(
+      runCouncil({
+        ctx,
+        agent: fakeAgent(),
+        args: {
+          proposal: 'p', outcome: 'o', mode: 'auto', diff: '--- a\n+++ b',
+          directory: home, authorized_paths: ['../outside.js'],
+        },
+        config: { home, settings: { ...defaultSettings(), codeReviewDefault: 'apply', maxRounds: 2 } },
+      }),
+      /invalid authorized_paths.*must not contain/u,
+    )
+    assert.equal(calls.length, 0, 'no child may activate with an escaping authorized_paths pattern')
+  } finally {
+    await cleanup()
+  }
+})
+
 /** Reviewer/security script: approve every seat on every route. */
 function approveAllOutputs(call) {
   const parsed = parseLabel(call.label)

@@ -515,8 +515,19 @@ mode and 1 otherwise. Set it in the profile patch layer:
 - **Read-only by default.** Code review defaults to returning a patch; the
   plugin never edits files unless `mode: "apply"` and `authorized_paths` are
   supplied together.
-- **Edits only under authorized paths.** The worker is told to stay inside the
-  authorized paths; anything else is reported, not written.
+- **Authorized paths are enforced, not just requested.** In apply mode the host
+  gates every worker round: after the worker finishes, the paths it reports in
+  `filesChanged` and the paths named by its patch headers are resolved against
+  the review directory and must match a glob/directory entry in
+  `authorized_paths`. Any path outside that list (or any `..`/out-of-root
+  escape) blocks the run before the revision is accepted, with the violating
+  paths named in the run's `blockedReason` and report; the worker is also told
+  to revert any unintended edit. When the review directory is a git worktree
+  and git is available, a before/after snapshot additionally catches direct
+  edits the worker did not report (this worktree observation is best-effort and
+  degrades to the declared change set when git cannot run). Pattern entries
+  that contain `..` segments or resolve outside the review directory are
+  rejected before any child starts.
 - **One run record per run id.** A `council_review` call whose `run_id` already
   matches a live or persisted run is rejected; run history is never overwritten.
   Omit `run_id` to start a new run.

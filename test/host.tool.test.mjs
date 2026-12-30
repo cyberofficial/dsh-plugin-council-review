@@ -322,6 +322,45 @@ test('invalid model-selection setting fails before any activation', async () => 
   }
 })
 
+test('apply mode returns a blocked result when the worker changes an unauthorized path', async () => {
+  const { home, cleanup } = await makeHome()
+  try {
+    const outputs = (call) => {
+      const parsed = parseLabel(call.label)
+      if (parsed?.role === 'worker') {
+        return {
+          structured: {
+            changeSummary: 'changed a forbidden file',
+            filesChanged: ['secrets/leak.txt'],
+            patch: '--- a/secrets/leak.txt\n+++ b/secrets/leak.txt\n+x',
+          },
+        }
+      }
+      if (parsed?.role === 'reviewer' || parsed?.role === 'security') {
+        // Round 1 requests a revision so the worker (and the gate) runs; round 2 approves.
+        if (parsed.round < 2) {
+          return { structured: { verdict: 'reject', summary: 'needs fix', findings: [{ location: 'L1', condition: 'c', impact: 'i', evidence: 'e', suggestedChange: 's', severity: 'high' }] } }
+        }
+        return { structured: { verdict: 'approve', findings: [], summary: 'ok' } }
+      }
+      return defaultOutputs(call)
+    }
+    const settings = { ...defaultSettings(), codeReviewDefault: 'apply', maxRounds: 2 }
+    const { ctx, calls } = makeCtx({ outputs })
+    await apply(ctx, { home, settings })
+    const value = await ctx.toolDefinition.execute({
+      proposal: 'p', outcome: 'o', mode: 'code', diff: '--- a\n+++ b',
+      directory: home, authorized_paths: ['src/**'],
+    }, { agent: fakeAgent(), signal: new AbortController().signal })
+    assert.equal(value.status, 'blocked')
+    assert.match(value.report, /secrets\/leak\.txt/)
+    assert.match(value.summary, /authorized_paths/)
+    assert.ok(calls.some(call => parseLabel(call.label)?.role === 'worker'), 'worker ran before the gate')
+  } finally {
+    await cleanup()
+  }
+})
+
 test('role override in the explicit allowlist is authorized and used', async () => {
   const { home, cleanup } = await makeHome()
   try {
